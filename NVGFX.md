@@ -40,7 +40,7 @@ All default off. With none set the kexts behave as upstream, apart from the Term
 | `nvrmtgp=1` | NVRM | at boot on AC, put the GSP in TGP mode (115 W on the RTX 5070 Laptop instead of the 50 W default) and follow `_PSR` afterwards |
 | `nvrmgps=1` | NVRM | answer the GPS `_DSM` on the GPU node, so the RM's platform request handler finds GPS_2X |
 | `nvrmnvpcf=1` | NVRM | answer the NVPCF `_DSM` on `\_SB.NPCF`, as Linux does |
-| `nvrmphysctl=1` | NVRM | root-only control escape (0xE4) used by `nvgfx-smi --phys` and `--ctrl` |
+| `nvrmphysctl=1` | NVRM | root-only control escape (0xE4) used by `nvgfx-smi --phys`; with it `nvgfx-smi` can send any RM control, including ones that change the GPU |
 | `nvrmholdcap=<s>` | NVRM | ceiling for the boot hold while the bring-up is still running (40 to 600 s, default 120; upstream releases the hold at settle + 40 s regardless, which loses the desktop when the GSP bring-up is slow) |
 | `nvgfxwsfetch=1` | plugin | enable framebuffer fetch in WindowServer only (Dock blur investigation) |
 | `nvgfxfetchcopy=1` | plugin | emulate framebuffer fetch with copies in WindowServer when fetch is off |
@@ -86,7 +86,7 @@ Read from `/Library/GPUBundles/nvmtl/nvrm610.conf` in release builds, since the 
 | `kexts/NVRM/os-xnu.cpp`, `os-xnu2.cpp`, `NVRM.cpp` | the glue the harness needed to rebuild NVRM from source |
 | `nvk/nvgfx/01-nv_push-opencl.patch` | one build fix on top of NullMoth's NVK patches |
 | `build/nvgfx/` | build scripts, the NVRM harness, comparison tools, `package.sh` |
-| `tools/nvgfx-smi`, `tools/nvgfx-burn` | telemetry and load tools |
+| `tools/nvgfx-smi`, `tools/nvgfx-burn` | GPU telemetry (and raw RM controls with `--ctrl` and `--phys`), load generator |
 | `notes/` | the working notes behind each change |
 
 ## Measured on the test machine
