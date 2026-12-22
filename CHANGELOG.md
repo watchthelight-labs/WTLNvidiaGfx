@@ -29,6 +29,8 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
   (`PHYSMAP BAR-MAP-UNPRIV`, with uid and pid; the count has every one, only the first eight leave a line). Nothing is
   refused by default. Refusing is opt-in with `nvrmbarmap=1`, because NVK in an ordinary process maps the usermode
   doorbell page of bar0. Port of f9e3dd03 by NullMoth Systems, observe-only. Not run on hardware.
+- NVRMFB: `getVRAMRange` gives the whole BAR only to root and WindowServer; any other process of the console user gets
+  the scanout aperture. Port of 8e5351e1 by NullMoth Systems. Not run on hardware.
 - nvgfx-boost: `rm_open` closes its IOKit connection and descriptor on every failure path. The daemon retries every
   two seconds while the driver is not ready, and each failed try used to leak both until launchd's descriptor limit
   stopped it for good.
