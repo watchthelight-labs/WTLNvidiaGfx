@@ -15,10 +15,9 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
   value (macOS refuses a boolean value, and the plain SyncNow key writes only once per 15 minutes). A start that
   panics never reached the shutdown sync, so its count was lost and the guard never tripped. From now on two panicking
   starts in a row should turn the driver off for the next boot (the firmware framebuffer), which also changes how test
-  boots behave. To get the driver back after that, delete
-  the counter (`nvram -d nullmoth-nv-starts`, as root) and restart; the change shows from the next boot, not in the
-  boot that is running (the next entry says why). Hand port of d00fccca by NullMoth Systems (the key and the value
-  type differ from theirs). Not run on hardware.
+  boots behave. To get the driver back after that, delete the counter (`nvram -d nullmoth-nv-starts`, as root) and
+  restart; the change shows from the next boot, not in the boot that is running (the next entry says why). Hand port
+  of d00fccca by NullMoth Systems (the key and the value type differ from theirs). Not run on hardware.
 - Boot guard: one answer per boot for every kext. NVRM raises the start counter when it starts, and the framebuffer
   (and the accelerator) read it again, so on "start 2" NVRM brought the card up while the others refused: no
   framebuffer, no accelerator, and the boot counted as a failed start. The first reader of the boot now stores its

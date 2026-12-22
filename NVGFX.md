@@ -33,7 +33,7 @@ The `nvgfx` branch is NullMoth's 2.1.0 plus the changes in the README table. Thi
 
 ## Boot-args added by the fork
 
-All default off. With none set the kexts behave as upstream.
+All default off. With none set, the only differences from upstream are the two behaviours listed below the table.
 
 | Boot-arg | Kext | Effect |
 |---|---|---|
