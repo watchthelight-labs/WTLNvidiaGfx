@@ -42,6 +42,7 @@ static thread_call_t gTgpCall;
 static nv_state_t *gTgpNv;
 static volatile SInt32 gTgpStopping, gTgpRunning;
 static int gTgpFails;
+static bool gTgpSysctlsUp;
 
 static void nvgfx_tgp_arm(uint32_t ms)
 {
@@ -96,9 +97,8 @@ extern "C" void nvgfx_power_start(nv_state_t *nv)
     int v = 0;
     if (!PE_parse_boot_argn("nvrmtgp", &v, sizeof(v)) || !v) return;
     if (gTgpCall || !nv) return;
-    static bool sysctlsUp;
-    if (!sysctlsUp) {
-        sysctlsUp = true;
+    if (!gTgpSysctlsUp) {
+        gTgpSysctlsUp = true;
         sysctl_register_oid(&sysctl__debug_nvgfx_tgp_enable); sysctl_register_oid(&sysctl__debug_nvgfx_tgp_state);
         sysctl_register_oid(&sysctl__debug_nvgfx_tgp_ac); sysctl_register_oid(&sysctl__debug_nvgfx_tgp_last_status);
         sysctl_register_oid(&sysctl__debug_nvgfx_tgp_applies);
@@ -113,14 +113,22 @@ extern "C" void nvgfx_power_start(nv_state_t *nv)
 
 extern "C" void nvgfx_power_stop(void)
 {
-    if (!gTgpCall) return;
-    OSCompareAndSwap(0, 1, &gTgpStopping);
-    // thread_call_cancel_wait is not exported to kexts: cancel, then wait for a running tick (it never re-arms once
-    // gTgpStopping is set), then free (thread_call_free fails while the call is still pending).
-    thread_call_cancel(gTgpCall);
-    for (int i = 0; i < 1000 && gTgpRunning; i++) IOSleep(10);
-    thread_call_cancel(gTgpCall);
-    for (int i = 0; i < 100 && !thread_call_free(gTgpCall); i++) { IOSleep(10); thread_call_cancel(gTgpCall); }
-    gTgpCall = NULL;
-    gTgpNv = NULL;
+    if (gTgpCall) {
+        OSCompareAndSwap(0, 1, &gTgpStopping);
+        // thread_call_cancel_wait is not exported to kexts: cancel, then wait for a running tick (it never re-arms once
+        // gTgpStopping is set), then free (thread_call_free fails while the call is still pending).
+        thread_call_cancel(gTgpCall);
+        for (int i = 0; i < 1000 && gTgpRunning; i++) IOSleep(10);
+        thread_call_cancel(gTgpCall);
+        for (int i = 0; i < 100 && !thread_call_free(gTgpCall); i++) { IOSleep(10); thread_call_cancel(gTgpCall); }
+        gTgpCall = NULL;
+        gTgpNv = NULL;
+    }
+    // the OIDs point into this kext, so they must not outlive it
+    if (gTgpSysctlsUp) {
+        gTgpSysctlsUp = false;
+        sysctl_unregister_oid(&sysctl__debug_nvgfx_tgp_enable); sysctl_unregister_oid(&sysctl__debug_nvgfx_tgp_state);
+        sysctl_unregister_oid(&sysctl__debug_nvgfx_tgp_ac); sysctl_unregister_oid(&sysctl__debug_nvgfx_tgp_last_status);
+        sysctl_unregister_oid(&sysctl__debug_nvgfx_tgp_applies);
+    }
 }
