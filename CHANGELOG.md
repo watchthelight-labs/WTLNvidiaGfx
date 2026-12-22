@@ -21,6 +21,10 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
   (and the accelerator) read it again, so on "start 2" NVRM brought the card up while the others refused: no
   framebuffer, no accelerator, and the boot counted as a failed start. The first reader of the boot now stores its
   answer in the registry root and the others use it. Port of d06c1bef by NullMoth Systems. Not run on hardware.
+- NVRM: RM classifies GSP timeouts (`RmGspTimeoutClassification=1`, RM's default is off). A GSP whose heartbeat is dead
+  fails the GPU at the first RPC timeout instead of the third (6 s each), and the periodic health check treats a dead
+  heartbeat as fatal. A slow GSP with a live heartbeat keeps RM's count. `nvregdwords=RmGspTimeoutClassification=0`
+  turns it off again. Port of c7865c0e by NullMoth Systems. Not run on hardware.
 - nvgfx-boost: `rm_open` closes its IOKit connection and descriptor on every failure path. The daemon retries every
   two seconds while the driver is not ready, and each failed try used to leak both until launchd's descriptor limit
   stopped it for good.

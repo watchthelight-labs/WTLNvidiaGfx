@@ -1393,6 +1393,14 @@ IOReturn NVRM::go(uint32_t pass)
             LOG("event locks created for the control device and the GPU");
             rm_write_registry_string(NULL, NULL, "RmMsg", ":", 1);
             rm_write_registry_dword(NULL, NULL, "ResmanDebugLevel", 0);
+            // <wtl>
+            // Tell a wedged GSP from a slow one. With classification on, an RPC that times out while the GSP heartbeat is
+            // dead fails the GPU at the first timeout instead of the third (6 s each, with WindowServer polling inside the
+            // RPC); a live heartbeat keeps RM's own count. Set before nvregdwords, whose later write of the same key wins
+            // (RmWriteRegistryDword overwrites), so RmGspTimeoutClassification=0 there turns it off again.
+            // Port of c7865c0e by NullMoth Systems, nvidia-macos-driver (PolyForm Noncommercial 1.0.0).
+            rm_write_registry_dword(NULL, NULL, "RmGspTimeoutClassification", 1);
+            // </wtl>
             {   // NVIDIA's registry options, as NVreg_RegistryDwords: nvregdwords=Key=Value;Key2=Value2
                 static char regdw[256];
                 if (PE_parse_boot_argn("nvregdwords", regdw, sizeof regdw) && regdw[0]) {
