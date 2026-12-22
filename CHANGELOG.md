@@ -15,16 +15,23 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
   value (macOS refuses a boolean value, and the plain SyncNow key writes only once per 15 minutes). A start that
   panics never reached the shutdown sync, so its count was lost and the guard never tripped. From now on two panicking
   starts in a row should turn the driver off for the next boot (the firmware framebuffer), which also changes how test
-  boots behave. Hand port of d00fccca by NullMoth Systems (the key and the value type differ from theirs). Not run on
-  hardware.
+  boots behave. To get the driver back after that, delete
+  the counter (`nvram -d nullmoth-nv-starts`, as root) and restart; the change shows from the next boot, not in the
+  boot that is running (the next entry says why). Hand port of d00fccca by NullMoth Systems (the key and the value
+  type differ from theirs). Not run on hardware.
 - Boot guard: one answer per boot for every kext. NVRM raises the start counter when it starts, and the framebuffer
   (and the accelerator) read it again, so on "start 2" NVRM brought the card up while the others refused: no
   framebuffer, no accelerator, and the boot counted as a failed start. The first reader of the boot now stores its
-  answer in the registry root and the others use it. Port of d06c1bef by NullMoth Systems. Not run on hardware.
+  answer in the registry root and the others use it. The answer is kept until the next boot: deleting the counter with
+  `nvram -d nullmoth-nv-starts` or reloading a kext in the same boot does not change it, and the change shows only on
+  the next boot. Port of d06c1bef by NullMoth Systems. Not run on hardware.
 - NVRM: RM classifies GSP timeouts (`RmGspTimeoutClassification=1`, RM's default is off). A GSP whose heartbeat is dead
   fails the GPU at the first RPC timeout instead of the third (6 s each), and the periodic health check treats a dead
-  heartbeat as fatal. A slow GSP with a live heartbeat keeps RM's count. `nvregdwords=RmGspTimeoutClassification=0`
-  turns it off again. Port of c7865c0e by NullMoth Systems. Not run on hardware.
+  heartbeat as fatal. A slow GSP with a live heartbeat keeps RM's count. This is on for every user after the upgrade,
+  with no boot-arg needed. Risk: the heartbeat age is computed from the GPU timer, and nothing has shown on hardware
+  that this port reads it right. If it reads wrong, a healthy GSP can be called dead and the GPU is failed at the
+  first RPC timeout (6 s) instead of the third. To turn it off, add the boot-arg `nvregdwords=RmGspTimeoutClassification=0`
+  (several options are separated with `;`). Port of c7865c0e by NullMoth Systems. Not run on hardware.
 - NVRM: a register-space mapping asked for by a caller that is not root or WindowServer is counted and logged
   (`PHYSMAP BAR-MAP-UNPRIV`, with uid and pid; the count has every one, only the first eight leave a line). Nothing is
   refused by default. Refusing is opt-in with `nvrmbarmap=1`, because NVK in an ordinary process maps the usermode

@@ -41,7 +41,15 @@ All default off. With none set the kexts behave as upstream.
 | `nvrmgps=1` | NVRM | answer the GPS `_DSM` on the GPU node, so the RM's platform request handler finds GPS_2X |
 | `nvrmnvpcf=1` | NVRM | answer the NVPCF `_DSM` on `\_SB.NPCF`, as Linux does |
 | `nvrmphysctl=1` | NVRM | root-only control escape (0xE4) used by `nvgfx-smi --phys`; with it `nvgfx-smi` can send any RM control, including ones that change the GPU |
+| `nvregdwords=<Key=Value;...>` | NVRM | NVIDIA registry options for RM (as `NVreg_RegistryDwords`). `RmGspTimeoutClassification=0` here turns off the GSP timeout classification below |
 | `nvrmholdcap=<s>` | NVRM | ceiling for the boot hold while the bring-up is still running (40 to 600 s, default 120; upstream releases the hold at settle + 40 s regardless, which loses the desktop when the GSP bring-up is slow) |
+
+## Behaviour that is on without a boot-arg
+
+These changes on the `upstream-ports-r2` line apply to every user. Each one was compiled and tested on a host only, not run on hardware.
+
+- GSP timeout classification (`RmGspTimeoutClassification=1`, RM's default is off). A GSP whose heartbeat is dead fails the GPU at the first RPC timeout (6 s) instead of the third. Risk: the heartbeat age comes from the GPU timer, and nothing has shown on hardware that the port reads it right. If it reads wrong, a healthy GSP can be called dead and the GPU is failed too early. Turn it off with the boot-arg `nvregdwords=RmGspTimeoutClassification=0`.
+- Boot guard: NVRM counts each start in the NVRAM variable `nullmoth-nv-starts`, and two starts in a row that never lit a display turn the driver off for the next boot. The first reader of a boot keeps its answer in the registry until the next boot, so all kexts agree within one boot. To get the driver back after the guard tripped, delete the counter (`nvram -d nullmoth-nv-starts`, as root) and restart. This works from the next boot only: deleting the counter and reloading a kext in the same boot does not change the answer. The boot-arg `-nvoff` does the opposite and keeps the driver off.
 
 Upstream's own boot-args (`nvfb`, `nvaccel`, `nvfbheads`, `nvrmacpibl`, `-nvrmnoflip`, `-nvaccelnoheadless` and the rest) are unchanged.
 
@@ -59,7 +67,7 @@ Read from `/Library/GPUBundles/nvmtl/nvrm610.conf` in release builds, since the 
 | `NVMTL_NO_PSO_SKIP=1` | a repeated setRenderPipelineState inside a pass is applied again |
 | `NVMTL_NO_SV_MEMO=1` | the render encoder looks its sampler variant up on every draw |
 | `NVMTL_CACHE_SYNC_IO=1` | shader cache writes go back on the calling thread (before 2.5.3-nvgfx.2) |
-| `NVMTL_NO_POOL_REUSE=1` | upstream switch: command pools and address pages are created and destroyed per commit instead of being kept behind the completion witness; set on the test machine since 2026-10-20 as the workaround for the per-process backend shutdown below (I-085) |
+| `NVMTL_NO_POOL_REUSE=1` | upstream switch: command pools and address pages are created and destroyed per commit instead of being kept behind the completion witness; set on the test machine since 2026-10-20 as the workaround for the per-process backend shutdown below |
 
 ## Where things are
 
@@ -89,7 +97,7 @@ RTX 5070 Laptop (`10DE:2D18`), 2560x1600 at 165 Hz, macOS 26.7.1 (25G241), OpenC
 - Geekbench 6.7.1 Metal: 103094 on 2.4.3-nvgfx.1 (2026-10-20, https://browser.geekbench.com/v6/compute/6944564);
   Background Blur completes here (upstream #292 reports a hang at that subtest on other machines).
 - WindowServer CPU after boot: normal since nvgfx.20 (before: about 150 % while it re-translated every shader).
-- Still wrong (I-085, 2026-10-20): Terminal.app and iTerm2 froze for good three times in two hours under heavy text output.
+- Still wrong (2026-10-20): Terminal.app and iTerm2 froze for good three times in two hours under heavy text output.
   The plugin logged "vk: completion witness missing; disabling backend and retaining all in-flight resources" in the
   process (upstream `nvmtl_vk_submit_finish`, unchanged here), every later command buffer was nil and CoreAnimation's
   CG glyph queue waited forever. Workaround: `NVMTL_NO_POOL_REUSE=1` in nvrm610.conf (not yet proven).
