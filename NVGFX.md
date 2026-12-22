@@ -33,7 +33,7 @@ The `nvgfx` branch is NullMoth's 2.1.0 plus the changes in the README table. Thi
 
 ## Boot-args added by the fork
 
-All default off. With none set the kexts behave as upstream, apart from the Terminal fix and the present path, which are always on.
+All default off. With none set the kexts behave as upstream.
 
 | Boot-arg | Kext | Effect |
 |---|---|---|
@@ -42,16 +42,11 @@ All default off. With none set the kexts behave as upstream, apart from the Term
 | `nvrmnvpcf=1` | NVRM | answer the NVPCF `_DSM` on `\_SB.NPCF`, as Linux does |
 | `nvrmphysctl=1` | NVRM | root-only control escape (0xE4) used by `nvgfx-smi --phys`; with it `nvgfx-smi` can send any RM control, including ones that change the GPU |
 | `nvrmholdcap=<s>` | NVRM | ceiling for the boot hold while the bring-up is still running (40 to 600 s, default 120; upstream releases the hold at settle + 40 s regardless, which loses the desktop when the GSP bring-up is slow) |
-| `nvgfxwsfetch=1` | plugin | enable framebuffer fetch in WindowServer only (Dock blur investigation) |
-| `nvgfxfetchcopy=1` | plugin | emulate framebuffer fetch with copies in WindowServer when fetch is off |
 
 Upstream's own boot-args (`nvfb`, `nvaccel`, `nvfbheads`, `nvrmacpibl`, `-nvrmnoflip`, `-nvaccelnoheadless` and the rest) are unchanged.
 
 ## Sysctls
 
-- `debug.nvgfx_present_depth`: how many flips may be in flight (default 2).
-- `debug.nvgfx_fb_*`: present path counters (submits, latched, refused, superseded, timeouts, commit and latch times, vblank hops).
-- `debug.nvgfx_dirty_*`: why NVAccel surface dirty marks were refused or re-wired (parked VRAM, no resource, scanout).
 - `debug.nvgfx_tgp_*`: TGP mode state and the last control results.
 
 ## Environment switches (plugin)
@@ -64,29 +59,23 @@ Read from `/Library/GPUBundles/nvmtl/nvrm610.conf` in release builds, since the 
 | `NVMTL_NO_PSO_SKIP=1` | a repeated setRenderPipelineState inside a pass is applied again |
 | `NVMTL_NO_SV_MEMO=1` | the render encoder looks its sampler variant up on every draw |
 | `NVMTL_CACHE_SYNC_IO=1` | shader cache writes go back on the calling thread (before 2.5.3-nvgfx.2) |
-| `NVMTL_NVGFX_LEGACY_FBFETCH=1` | every render pass is a fetch pass again (2.1.0 behaviour, brings the Terminal overdraw back) |
-| `NVMTL_NVGFX_LEGACY_SEMU=1` | 2.1.0's broad stencil-export detector |
-| `NVMTL_NVGFX_FETCH_COPY=1` | framebuffer fetch emulated by copies for every process |
-| `NVMTL_NVGFX_FCOPY_FORCE_FAIL=1` | make the fetch-copy pipeline fail, to test the rebuild-without-it path |
-| `NVMTL_NVGFX_SURFOUT_TRACE=1` | syslog trace of surface copy-outs |
-| `NVMTL_NVGFX_WSTRACE=1` | WindowServer trace: samplers, pipelines, small render targets, the backdrop composite draw, draws that sample small square textures |
 | `NVMTL_NO_POOL_REUSE=1` | upstream switch: command pools and address pages are created and destroyed per commit instead of being kept behind the completion witness; set on the test machine since 2026-10-20 as the workaround for the per-process backend shutdown below (I-085) |
 
 ## Where things are
 
 | Path | What |
 |---|---|
-| `plugin/nvmtl_vk.c`, `plugin/nvmtl_vk.h` | render pass kinds per pipeline, pass restart, fetch-copy emulation |
-| `plugin/NVMTLObjects.m` | encoder changes for the pass restart, WindowServer trace |
+| `plugin/nvmtl_vk.c`, `plugin/nvmtl_vk.h` | sampler restore (#363), buffer memory types for buffer textures on Intel |
+| `plugin/NVMTLObjects.m` | encoder: repeated pipeline binds skipped, sampler variant memo, heap texture swizzle |
 | `plugin/NVMTLLibraryLoad.m` | shader cache fallback folder |
-| `plugin/nvgfx_fetch_copy.h`, `plugin/nvgfx_wstrace.h` | the fetch-copy and trace helpers |
-| `kexts/NVRMFB/fb/nvrm-fb.cpp`, `kexts/NVRMFB/fb/nvgfx_present_abi.h` | the present path |
 | `kexts/NVRM/accel/nvrm-accel.cpp` | dirty-mark accounting, parked VRAM re-wiring |
 | `kexts/NVRM/nvrm_power.cpp`, `nvrm_physctl.c`, `nvrm_physctl_abi.h` | TGP mode, platform `_DSM`s, control escape |
 | `kexts/NVRM/os-xnu.cpp`, `os-xnu2.cpp`, `NVRM.cpp` | the glue the harness needed to rebuild NVRM from source |
 | `nvk/nvgfx/01-nv_push-opencl.patch` | one build fix on top of NullMoth's NVK patches |
 | `build/nvgfx/` | build scripts, the NVRM harness, comparison tools, `package.sh` |
+| `kexts/NVRMFB/fb/nvrm-fb.cpp` | scaled modes marked valid for the HiDPI list (#354) |
 | `tools/nvgfx-smi`, `tools/nvgfx-burn` | GPU telemetry (and raw RM controls with `--ctrl` and `--phys`), load generator |
+| `tools/nvgfx-boost` | LaunchDaemon that holds or drops the GPU boost request; `install.sh` sets `BOOST=0` in `nvrm610.conf` |
 | `notes/` | the working notes behind each change |
 
 ## Measured on the test machine
@@ -103,8 +92,7 @@ RTX 5070 Laptop (`10DE:2D18`), 2560x1600 at 165 Hz, macOS 26.7.1 (25G241), OpenC
 - Still wrong (I-085, 2026-10-20): Terminal.app and iTerm2 froze for good three times in two hours under heavy text output.
   The plugin logged "vk: completion witness missing; disabling backend and retaining all in-flight resources" in the
   process (upstream `nvmtl_vk_submit_finish`, unchanged here), every later command buffer was nil and CoreAnimation's
-  CG glyph queue waited forever. Workaround: `NVMTL_NO_POOL_REUSE=1` in nvrm610.conf (not yet proven). Upstream issue
-  to be written by hand; record in project-legion `evidence/native/I-085-completion-witness-hang/`.
+  CG glyph queue waited forever. Workaround: `NVMTL_NO_POOL_REUSE=1` in nvrm610.conf (not yet proven).
 - Still wrong: the Dock's blur draws as blocks (a WindowServer framebuffer-fetch problem, under investigation with the trace switches).
 
 ## Credit
