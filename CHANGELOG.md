@@ -7,6 +7,10 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
 - NVRM: the RM spinlock keeps its saved interrupt state in the caller, as RM's signatures say, and no longer in the lock
   object. A lock freed while another thread was taking it was written to after the free (16-byte kalloc zone, "element
   modified after free"). Port of c382d3e1 by NullMoth Systems. Not run on hardware.
+- NVRM: mapping races closed. A bind could free the ranges a map was reading, two binds could free them twice, and a
+  client named by fd could be freed while RM wrote its mapping context. The context has its own lock, a map checks and
+  maps from a private copy, and a client found by fd is held until `nv_put_file_private`. Partial port of f8689e65 by
+  NullMoth Systems (the rest of that commit is not taken). Not run on hardware.
 - nvgfx-boost: `rm_open` closes its IOKit connection and descriptor on every failure path. The daemon retries every
   two seconds while the driver is not ready, and each failed try used to leak both until launchd's descriptor limit
   stopped it for good.

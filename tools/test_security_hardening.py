@@ -32,8 +32,16 @@ check('RM administrator check reads the caller uid', 'return (kauth_getuid() == 
       and 'os_is_administrator(void) { NV_XNU_TRC; return NV_TRUE; }' not in osx)
 check('first-time GPU bring-up refuses non-root callers', 'if (pass > fPassDone && kauth_getuid() != 0)' in nvrm)
 check('event waiters are capped', 'kNvEvtMaxSleepers = 256' in nvrm and 'OSDecrementAtomic(&gNvEvtSleepers)' in nvrm)
+def clears_stale(text):
+    # a real fd, then the map lock, then a valid context cleared (the check moved under the lock with the mapping races)
+    i = text.find('if (me->fBound >= 0) {')
+    seg = text[i:i + 500] if i >= 0 else ''
+    steps = ['if (me->fBound >= 0) {', 'IOLockLock(me->fMapLock);', 'if (me->fMmap.valid) {', 'nvMmapContextClear(&me->fMmap);']
+    pos = [seg.find(x) for x in steps]
+    return i >= 0 and -1 not in pos and pos == sorted(pos)
 check('bind-fd rejects out-of-range values and clears a stale context when bound to a real fd',
-      'if (v > 0x7FFFFFFFLL || v < -0x80000000LL) return kIOReturnBadArgument;' in nvrm and 'if (me->fBound >= 0 && me->fMmap.valid)' in nvrm)
+      'if (v > 0x7FFFFFFFLL || v < -0x80000000LL) return kIOReturnBadArgument;' in nvrm and clears_stale(nvrm))
+check('control: a bind that no longer clears the stale context is caught', not clears_stale(nvrm.replace('nvMmapContextClear(&me->fMmap);', '', 1)))
 
 # --- 2.3.7: the gates added after the driver was audited against Apple's and NVIDIA's own bug classes ---
 fb = (root / 'kexts/NVRMFB/fb/nvrm-fb.cpp').read_text()
