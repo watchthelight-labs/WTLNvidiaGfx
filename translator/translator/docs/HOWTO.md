@@ -286,5 +286,5 @@ cargo test -p metal2vulkan --all-features
 ```
 
 `spirv-val` checks structural validity, not Metal equivalence. For a semantic claim, follow the
-[validation playbook](VALIDATION.md): use an owned synthetic regression, exact byte A/B where
+[validation playbook](https://github.com/steelbrain/metal2vulkan/blob/43c46ac8a24adf1a6e872b8a52c706ec9614fad0/docs/VALIDATION.md): use an owned synthetic regression, exact byte A/B where
 appropriate, and an authored Metal/Vulkan case when output behavior changes.
