@@ -17,6 +17,10 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
   starts in a row should turn the driver off for the next boot (the firmware framebuffer), which also changes how test
   boots behave. Hand port of d00fccca by NullMoth Systems (the key and the value type differ from theirs). Not run on
   hardware.
+- Boot guard: one answer per boot for every kext. NVRM raises the start counter when it starts, and the framebuffer
+  (and the accelerator) read it again, so on "start 2" NVRM brought the card up while the others refused: no
+  framebuffer, no accelerator, and the boot counted as a failed start. The first reader of the boot now stores its
+  answer in the registry root and the others use it. Port of d06c1bef by NullMoth Systems. Not run on hardware.
 - nvgfx-boost: `rm_open` closes its IOKit connection and descriptor on every failure path. The daemon retries every
   two seconds while the driver is not ready, and each failed try used to leak both until launchd's descriptor limit
   stopped it for good.

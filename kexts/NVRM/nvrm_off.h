@@ -45,6 +45,28 @@ static inline unsigned nvrm_guard_starts(IORegistryEntry *options)
     return n;
 }
 
+// <wtl>
+// The guard's answer is decided once per boot, by the first driver that asks (NVRM, before it counts its own start),
+// and kept in the registry root, which every kext sees and which does not survive a restart. NVRM raises the NVRAM
+// count when it starts, so on "start 2" the accelerator and the framebuffer read 2 after NVRM had brought the card up,
+// and refused without a word: no accelerator and no framebuffer, and the boot counted as a failed start. Port of
+// d06c1bef by NullMoth Systems, nvidia-macos-driver (PolyForm Noncommercial 1.0.0).
+#define NVRM_GUARD_BOOT_KEY "nullmoth-guard-off-this-boot"
+static inline bool nvrm_guard_latched(bool now)
+{
+    IORegistryEntry *root = IORegistryEntry::getRegistryRoot();
+    if (!root)
+        return now;
+    if (OSObject *o = root->copyProperty(NVRM_GUARD_BOOT_KEY)) {
+        const bool off = (o == kOSBooleanTrue);
+        o->release();
+        return off;
+    }
+    root->setProperty(NVRM_GUARD_BOOT_KEY, now ? kOSBooleanTrue : kOSBooleanFalse);
+    return now;
+}
+// </wtl>
+
 static inline bool nvrm_driver_off(void)
 {
     char arg[8];
@@ -54,7 +76,7 @@ static inline bool nvrm_driver_off(void)
     if (!options)
         return false;  // NVRAM not published yet: the boot-arg alone decides, as before
     OSObject *flag = options->copyProperty("nullmoth-remove");
-    const bool guard = nvrm_guard_starts(options) >= NVRM_GUARD_LIMIT;
+    const bool guard = nvrm_guard_latched(nvrm_guard_starts(options) >= NVRM_GUARD_LIMIT);
     options->release();
     if (flag) { flag->release(); return true; }
     return guard;
