@@ -41,6 +41,10 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
 - Plugin: the Metal HUD's trace ID for an app's object is taken under a private lock, not `@synchronized` on the app's
   own object (an app holding that lock while it waits for the scheduled handler hung at start). Port of be6875d9 by
   mickys, NullMoth Systems. Not built or run here; needs a Mac.
+- Plugin: drawables are presented in order on a serial queue (`nvmtl.present`) instead of inline on the execution
+  queue, which deadlocked with the Metal HUD creating a texture inside `nextDrawable`. `NVMTL_PRESENT_INLINE=1`
+  restores the inline presents, in release builds too. Port of 3e8efa30 by mickys, NullMoth Systems. Not built or run
+  here; needs a Mac.
 - nvgfx-boost: `rm_open` closes its IOKit connection and descriptor on every failure path. The daemon retries every
   two seconds while the driver is not ready, and each failed try used to leak both until launchd's descriptor limit
   stopped it for good.
