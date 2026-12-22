@@ -18,6 +18,8 @@ install -m 755 -o root -g wheel nvgfx-boost /usr/local/libexec/nvgfx-boost
 install -m 644 -o root -g wheel org.watchthelight.nvgfx-boost.plist /Library/LaunchDaemons/
 if [ -f "$CONF" ]; then
   grep -q '^BOOST=' "$CONF" && sed -i '' 's/^BOOST=.*/BOOST=0/' "$CONF" || printf 'BOOST=0\n' >> "$CONF"
+else
+  echo "note: $CONF not found (driver not installed?): BOOST=0 was not set, so every Metal client still boosts; run this again after installing the driver"
 fi
 launchctl bootout system/org.watchthelight.nvgfx-boost 2>/dev/null || true
 launchctl bootstrap system /Library/LaunchDaemons/org.watchthelight.nvgfx-boost.plist
