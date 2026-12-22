@@ -39,12 +39,27 @@ struct OSData : OSObject {
 };
 template <class T> T *OSDynamicCast_impl(OSObject *o) { return dynamic_cast<T *>(o); }
 #define OSDynamicCast(T, o) OSDynamicCast_impl<T>(o)
-static std::map<std::string, std::vector<unsigned char>> gNvram;
+static std::map<std::string, std::vector<unsigned char>> gNvram, gSynced;   // gSynced: what reached the firmware
+struct OSString : OSObject { std::string s; static OSString *withCString(const char *c) { OSString *o = new OSString; o->s = c; return o; } };
+struct OSBoolean : OSObject {};
+static OSBoolean gTrueObj;
+#define kOSBooleanTrue (&gTrueObj)
+#define kIONVRAMSyncNowPropertyKey "IONVRAM-SYNCNOW-PROPERTY"
+#define kIONVRAMForceSyncNowPropertyKey "IONVRAM-FORCESYNCNOW-PROPERTY"   // IOKitKeysPrivate.h
 struct IORegistryEntry : OSObject {
     static IORegistryEntry *fromPath(const char *, int) { return gOptionsGone ? nullptr : new IORegistryEntry; }
     OSObject *copyProperty(const char *k) { auto it = gNvram.find(k); return it == gNvram.end() ? nullptr : OSData::withBytes(it->second.data(), (unsigned)it->second.size()); }
     bool setProperty(const char *k, OSData *d) { if (gWritesFail) return false; gNvram[k] = d->b; return true; }
     void removeProperty(const char *k) { if (!gWritesFail) gNvram.erase(k); }
+    // the sync key copies the kernel's NVRAM to the firmware; nothing else does until a clean shutdown
+    // IODTNVRAM::setProperty takes a sync key only with an OSString value (anything else is kIOReturnError); the plain
+    // SyncNow key is limited to one sync per 15 minutes (the first one of a boot passes), ForceSyncNow has no limit
+    bool setProperty(const char *k, OSObject *o) {
+        const bool plain = !strcmp(k, kIONVRAMSyncNowPropertyKey), force = !strcmp(k, kIONVRAMForceSyncNowPropertyKey);
+        if (!plain && !force) return true;
+        if (!dynamic_cast<OSString *>(o)) return false;
+        static bool synced; if (plain && synced) return true;
+        synced = true; gSynced = gNvram; return true; }
 };
 static int gIODTPlane = 0;
 typedef void *thread_t;
@@ -86,6 +101,8 @@ int main(int argc, char **argv) {
     }
 out:
     printf("off=%d starts=%u ok=%d\n", off, starts(), gNvram.count(NVRM_GUARD_OK_VAR) ? 1 : 0);
+    // a boot that panics never reaches the shutdown sync: only what was synced survives it
+    if (sc.find("panic") != std::string::npos) gNvram = gSynced;
     for (auto &kv : gNvram) { printf("NV %s=", kv.first.c_str()); for (unsigned char c : kv.second) printf("%c", c); printf("\n"); }
     return 0;
 }
@@ -122,6 +139,35 @@ def check(name, ok, detail=''):
 
 
 exe = build(body)
+r = boots(exe, ['hang-panic', 'hang-panic', 'good'])
+check('two starts that panic are counted, because every change of the counter is synced at once', r[2][0] == 1, r)
+r = boots(exe, ['good-panic', 'good'])
+check('a start that lit its display and panicked later leaves no strike behind', r[1][0] == 0 and r[1][1] == 0, r)
+r = boots(exe, ['wait-reset-in-wait-panic', 'wait-reset-in-wait-panic', 'wait'])
+check('a panic in the start-up wait: the count taken back for the wait is synced too, so no strike is left', r[2][0] == 0, r)
+SYNC_LINE = 'if (OSString *v = OSString::withCString("1")) { options->setProperty("IONVRAM-FORCESYNCNOW-PROPERTY", v); v->release(); }'
+assert SYNC_LINE in body
+nosync = body.replace(SYNC_LINE, '(void)options;')
+r = boots(build(nosync), ['hang-panic', 'hang-panic', 'good'])
+check('negative control: without the sync two panicking starts leave no count and the guard never trips', r[2][0] == 0, r)
+# the three ways the sync can silently do nothing on a real macOS: a boolean value, the rate limited key, a wrong key
+boolean = body.replace(SYNC_LINE, 'options->setProperty("IONVRAM-FORCESYNCNOW-PROPERTY", kOSBooleanTrue);')
+r = boots(build(boolean), ['hang-panic', 'hang-panic', 'good'])
+check('negative control: a boolean value is refused by IODTNVRAM, nothing is synced and the guard never trips', r[2][0] == 0, r)
+plain = body.replace('"IONVRAM-FORCESYNCNOW-PROPERTY"', 'kIONVRAMSyncNowPropertyKey')
+assert plain != body
+r = boots(build(plain), ['wait-reset-in-wait-panic', 'wait-reset-in-wait-panic', 'wait'])
+check('negative control: the rate limited SyncNow key saves only the first change of a boot, the taken-back count is lost', r[2][0] == 1, r)
+for p in ('kexts/NVRM/nvrm_off.h', 'kexts/NVRMFB/nvrm_off.h'):
+    check(p + ' syncs with the ForceSyncNow key and a string value', SYNC_LINE in (root / p).read_text())
+# the framebuffer kext carries its own copy of the header: it must sync the same way (count and clear)
+fbh = (root / 'kexts/NVRMFB/nvrm_off.h').read_text()
+def synced_after(h, fn):
+    seg = h[h.index('static inline void ' + fn + '('):]
+    seg = seg[:seg.index('\n}\n')]
+    return seg.count('nvrm_guard_sync(options);') >= 1
+check('the framebuffer copy syncs after it counts and after it clears', synced_after(fbh, 'nvrm_guard_count_start') and synced_after(fbh, 'nvrm_guard_display_up'))
+check('negative control: the framebuffer copy without the call is caught', not synced_after(fbh.replace('nvrm_guard_sync(options);', ''), 'nvrm_guard_display_up'))
 r = boots(exe, ['good', 'good'])
 check('a start that lights its display leaves no count', [x[:2] for x in r] == [(0, 0), (0, 0)], r)
 r = boots(exe, ['hang', 'hang', 'good'])
@@ -160,5 +206,5 @@ control = body.replace('nvrm_guard_pause_for_wait(unsigned ms)\n{', 'nvrm_guard_
 assert control != body
 r = boots(build(control), ['wait-reset-in-wait', 'wait-reset-in-wait', 'wait'])
 check('negative control: without the exemption two resets in the wait switch the driver off', r[2][0] == 1, r)
-print(f'boot guard wait: {15 - fails} of 15 arms')
+print(f'boot guard wait: {25 - fails} of 25 arms')
 raise SystemExit(1 if fails else 0)

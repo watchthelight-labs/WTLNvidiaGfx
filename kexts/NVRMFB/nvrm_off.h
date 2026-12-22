@@ -14,10 +14,25 @@
 #include <IOKit/IORegistryEntry.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSData.h>
+#include <libkern/c++/OSString.h>
 #include <pexpert/pexpert.h>
 
 #define NVRM_GUARD_VAR "nullmoth-nv-starts"
+// <wtl>
+// Writes to /options stay in the kernel's copy of NVRAM until macOS syncs it (normally at shutdown). A panic never gets
+// there, so a boot that panicked lost its increment and every panicking boot read "start 1": the guard never tripped.
+// Every change of the counter asks for the sync at once. IODTNVRAM takes the sync keys only with an OSString value (a
+// boolean is refused), and the plain SyncNow key is limited to one sync per 15 minutes, so the ForceSyncNow key is used
+// (IOKitKeysPrivate.h, not in the kext SDK: the literal). Port of d00fccca by
+// NullMoth Systems, nvidia-macos-driver (PolyForm Noncommercial 1.0.0).
+static inline void nvrm_guard_sync(IORegistryEntry *options)
+{
+    if (!options) return;
+    if (OSString *v = OSString::withCString("1")) { options->setProperty("IONVRAM-FORCESYNCNOW-PROPERTY", v); v->release(); }
+}
+// </wtl>
 #define NVRM_GUARD_OK_VAR "nullmoth-nv-ok"
 #define NVRM_GUARD_LIMIT 2
 
@@ -55,6 +70,7 @@ static inline void nvrm_guard_count_start(void)
     if (!options) return;
     unsigned char n = (unsigned char)(nvrm_guard_starts(options) + 1);
     if (OSData *d = OSData::withBytes(&n, 1)) { options->setProperty(NVRM_GUARD_VAR, d); d->release(); }
+    nvrm_guard_sync(options);
     options->release();
     IOLog("NVRM: boot guard: start %u without a display so far (the driver turns itself off after %u)\n", n, NVRM_GUARD_LIMIT);
 }
@@ -68,6 +84,7 @@ static inline void nvrm_guard_display_up(const char *why)
     IORegistryEntry *options = IORegistryEntry::fromPath("/options", gIODTPlane);
     if (!options) return;
     options->removeProperty(NVRM_GUARD_VAR);
+    nvrm_guard_sync(options);
     OSObject *ok = options->copyProperty(NVRM_GUARD_OK_VAR);
     if (ok) ok->release();
     else if (OSData *d = OSData::withBytes("1", 1)) { options->setProperty(NVRM_GUARD_OK_VAR, d); d->release(); }

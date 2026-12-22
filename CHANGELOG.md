@@ -11,6 +11,12 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
   client named by fd could be freed while RM wrote its mapping context. The context has its own lock, a map checks and
   maps from a private copy, and a client found by fd is held until `nv_put_file_private`. Partial port of f8689e65 by
   NullMoth Systems (the rest of that commit is not taken). Not run on hardware.
+- Boot guard: every change of the start counter is written to NVRAM at once, with the ForceSyncNow key and a string
+  value (macOS refuses a boolean value, and the plain SyncNow key writes only once per 15 minutes). A start that
+  panics never reached the shutdown sync, so its count was lost and the guard never tripped. From now on two panicking
+  starts in a row should turn the driver off for the next boot (the firmware framebuffer), which also changes how test
+  boots behave. Hand port of d00fccca by NullMoth Systems (the key and the value type differ from theirs). Not run on
+  hardware.
 - nvgfx-boost: `rm_open` closes its IOKit connection and descriptor on every failure path. The daemon retries every
   two seconds while the driver is not ready, and each failed try used to leak both until launchd's descriptor limit
   stopped it for good.
