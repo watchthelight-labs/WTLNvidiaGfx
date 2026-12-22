@@ -34,6 +34,10 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
 - NVRMFB: a failed boot mode set no longer fails `enableController`; IOFramebuffer marks a framebuffer whose open
   failed as dead, so WindowServer could not use it. WindowServer's own `setDisplayMode` tries again. Not seen in our
   logs; not run on hardware.
+- Display sleep: a flip the framebuffer cannot take because the head sleeps or the GPU is in standby is dropped
+  without a strike against the asynchronous swap (three strikes switch it off for the boot). Port of 8f95f902 by
+  NullMoth Systems. Only matters when NVIDIA drives the panel; the hang it was written for is not proven cured. Not
+  run on hardware.
 - nvgfx-boost: `rm_open` closes its IOKit connection and descriptor on every failure path. The daemon retries every
   two seconds while the driver is not ready, and each failed try used to leak both until launchd's descriptor limit
   stopped it for good.

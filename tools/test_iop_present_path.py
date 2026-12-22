@@ -38,7 +38,7 @@ fixture = r'''
 #include <cstdio>
 #include <cstring>
 typedef int IOReturn; typedef int32_t SInt32; typedef int64_t SInt64;
-enum : int { kIOReturnSuccess = 0, kIOReturnBusy = (int)0xe00002d5, kIOReturnIOError = (int)0xe00002ca, kIOReturnNoMemory = (int)0xe00002bd };
+enum : int { kIOReturnSuccess = 0, kIOReturnBusy = (int)0xe00002d5, kIOReturnIOError = (int)0xe00002ca, kIOReturnNoMemory = (int)0xe00002bd, kIOReturnNotReady = (int)0xe00002d4 };
 #define ALOG(...) ((void)0)
 #define NVRM_FLIP_ABI_VERSION 1
 struct NVRMFlipRequest { unsigned int version, flags; void *kapiMemory; unsigned int width, height, pitch; int flipResult; unsigned long long allocationCookie; };
