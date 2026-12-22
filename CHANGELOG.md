@@ -15,6 +15,7 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
   the GSP boots again on resume with the mode off and the manager did not know, so the GPU would stay at the 50 W VBIOS
   limit while `debug.nvgfx_tgp_state` read 1. Its `debug.nvgfx_tgp_*` sysctls are unregistered
   when it stops. Not run on hardware.
+- NMIntelFB: a README in the folder says this copy is upstream's 0.1, which hung display 14 machines, and that the fix is on `xe-2.6.2`.
 - Docs: `nvgfx-smi` is no longer called read-only (`--ctrl` and `--phys` send raw controls). `NVGFX.md` and the README
   list only the boot-args, sysctls, switches and files this revision has, and the patch name is `615-viewport-scaling.patch`.
 
