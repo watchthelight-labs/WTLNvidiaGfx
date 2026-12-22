@@ -31,6 +31,9 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
   doorbell page of bar0. Port of f9e3dd03 by NullMoth Systems, observe-only. Not run on hardware.
 - NVRMFB: `getVRAMRange` gives the whole BAR only to root and WindowServer; any other process of the console user gets
   the scanout aperture. Port of 8e5351e1 by NullMoth Systems. Not run on hardware.
+- NVRMFB: a failed boot mode set no longer fails `enableController`; IOFramebuffer marks a framebuffer whose open
+  failed as dead, so WindowServer could not use it. WindowServer's own `setDisplayMode` tries again. Not seen in our
+  logs; not run on hardware.
 - nvgfx-boost: `rm_open` closes its IOKit connection and descriptor on every failure path. The daemon retries every
   two seconds while the driver is not ready, and each failed try used to leak both until launchd's descriptor limit
   stopped it for good.

@@ -2706,6 +2706,10 @@ IOReturn NVRMNVDAFramebuffer::enableController()
     FBLOG("enableController");
     if (fProxy) return kIOReturnSuccess;
     const bool ok = applyMode();
+    // <wtl> A failed boot mode set must not fail the open: IOFramebuffer::open() marks a framebuffer whose
+    // enableController failed as dead for good and WindowServer's IOServiceOpen on it fails. Opened, the head is
+    // still there for WindowServer's own setDisplayMode, which tries the mode set again (fModeSet stays false).
+    if (!ok) FBLOG("fb%u: the boot mode set failed -- opening anyway so WindowServer can set a mode", fIndex);
     // A display that appeared after boot: tell the framework, through the connect handler it registered (fConnect),
     // that this connection is new. It has to happen after the mode set -- WindowServer re-probes a framebuffer that
     // has a mode, and firing it earlier leaves the display undetected -- so it is a delayed call.
@@ -2713,7 +2717,7 @@ IOReturn NVRMNVDAFramebuffer::enableController()
         notifyConnectionChanged(1500);
         FBLOG("fb%u: connect interrupt scheduled (1.5 s after the mode set)", fIndex);
     }
-    return ok ? kIOReturnSuccess : kIOReturnError;
+    return kIOReturnSuccess;
 }
 IOReturn NVRMNVDAFramebuffer::setDisplayMode(IODisplayModeID mode, IOIndex depth)
 {
