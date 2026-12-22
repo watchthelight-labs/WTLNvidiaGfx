@@ -32,6 +32,7 @@ def problems(nvrm, osx2):
     unlock = f.index("IOLockUnlock(gNvClientsLock)")
     if "c->cleaned()" not in f[:unlock]: out.append("lookup does not refuse a client that is closing")
     if "c->retain()" not in f[:unlock]: out.append("lookup does not retain the client under the table lock")
+    if "c->retain()" in f and not re.search(r"if \(c && priv\) c->retain\(\);", f): out.append("lookup retains a client that no caller can release when priv is NULL")
     # 2. the other side of the retain: put releases, and the refused-type path of get puts too
     if "nv_xnu_put_client(os_private)" not in body(osx2, "void NV_API_CALL nv_put_file_private", "\n"):
         out.append("nv_put_file_private does not release the client")
@@ -88,6 +89,7 @@ check("free() still releases the ranges without the lock (quiet case)", "kern_os
 # each rule, broken on purpose; the check named must be the one that fires
 mutations = [
     ("lookup without retain", "c->retain();", "", "retain the client", 0),
+    ("lookup retains although priv is NULL", "if (c && priv) c->retain();", "if (c) c->retain();", "priv is NULL", 0),
     ("lookup does not refuse a closing client", "if (c && c->cleaned()) c = NULL;", "", "refuse a client that is closing", 0),
     ("put does nothing", "TRC; nv_xnu_put_client(os_private); }", "TRC; }", "does not release the client", 1),
     ("wrong type returns without put", "        nv_xnu_put_client(os_private ? *os_private : NULL);\n", "", "wrong client type", 1),

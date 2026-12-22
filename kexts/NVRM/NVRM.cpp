@@ -357,7 +357,7 @@ extern "C" nv_file_private_t *nv_xnu_lookup_fd(NvS32 fd, void **priv, NvBool *is
     // The caller keeps this client until nv_xnu_put_client. Taken under the table lock: clientClose empties the slot
     // under the same lock, so a client still in the table cannot have been freed.
     if (c && c->cleaned()) c = NULL;
-    if (c) c->retain();
+    if (c && priv) c->retain();   // without priv nobody can release it
     // </wtl>
     IOLockUnlock(gNvClientsLock);
     if (!c) return NULL;
