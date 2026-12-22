@@ -96,6 +96,15 @@ static IOReturn rescanRp01()
     return pr;
 }
 
+// The ACPI device at a registry path, retained (the caller releases it), or null; an entry of another class is released here
+static IOACPIPlatformDevice *acpiDevice(const char *path)
+{
+    IORegistryEntry *e = IORegistryEntry::fromPath(path);
+    IOACPIPlatformDevice *d = OSDynamicCast(IOACPIPlatformDevice, e);
+    if (e && !d) e->release();
+    return d;
+}
+
 // "<IOACPIPlane path> <method or name> [integer args]": evaluates it and logs the result
 static void acpiEval(char *cmd)
 {
@@ -110,7 +119,7 @@ static void acpiEval(char *cmd)
     if (nt == 1 && !strncmp(tok[0], "nv", 3)) { RLOG("NVIDIA GPU on PCI: %s", nvidiaPresent() ? "yes" : "no"); return; }
     if (nt < 2) { RLOG("usage: <IOACPIPlane path> <name> [ints] | rescan | nv"); return; }
     char path[200]; snprintf(path, sizeof path, "IOACPIPlane:%s", tok[0]);
-    IOACPIPlatformDevice *dev = OSDynamicCast(IOACPIPlatformDevice, IORegistryEntry::fromPath(path));
+    IOACPIPlatformDevice *dev = acpiDevice(path);
     if (!dev) { RLOG("%s: no such ACPI device", tok[0]); return; }
     OSObject *args[8] = {}; IOItemCount na = 0;
     for (int i = 2; i < nt && na < 8; i++) args[na++] = OSNumber::withNumber(strtoq(tok[i], nullptr, 0), 64);
@@ -146,8 +155,21 @@ SYSCTL_PROC(_debug, OID_AUTO, wtlacpi, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOC
             "evaluate an ACPI object: <IOACPIPlane path> <name> [ints] | rescan | nv");
 SYSCTL_PROC(_debug, OID_AUTO, wtlacpi_log, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, wtlacpi_log_sysctl, "A",
             "IGPUConsoleRange trace");
-static void wtlSysctlRegister() { sysctl_register_oid(&sysctl__debug_wtlacpi); sysctl_register_oid(&sysctl__debug_wtlacpi_log); }
-static void wtlSysctlUnregister() { sysctl_unregister_oid(&sysctl__debug_wtlacpi); sysctl_unregister_oid(&sysctl__debug_wtlacpi_log); }
+// debug.wtlacpi can evaluate any ACPI method as root (a wrong one can power-cycle or wedge a device), so it exists only
+// when boot-arg wtlacpi=1 is set. The read-only trace is always there.
+static bool gAcpiSysctl;
+static void wtlSysctlRegister()
+{
+    int v = 0;
+    sysctl_register_oid(&sysctl__debug_wtlacpi_log);
+    if (PE_parse_boot_argn("wtlacpi", &v, sizeof v) && v) { gAcpiSysctl = true; sysctl_register_oid(&sysctl__debug_wtlacpi); }
+}
+static void wtlSysctlUnregister()
+{
+    if (gAcpiSysctl) sysctl_unregister_oid(&sysctl__debug_wtlacpi);
+    gAcpiSysctl = false;
+    sysctl_unregister_oid(&sysctl__debug_wtlacpi_log);
+}
 
 // nvfbigpu=1: attach the dGPU (SSDT-DGPU-ON's DGON) from probe, before anything has used the iGPU slot. A driver that
 // starts on the iGPU and is terminated later marks it for a function reset on the next match, and that reset of the
@@ -158,7 +180,7 @@ static bool attachFromProbe()
     IOService *ec = IOService::waitForMatchingService(IOService::nameMatching("EC0"), 20ull * kSecondScale);
     RLOG("EC0 %s", ec ? "matched" : "not matched after 20 s");
     OSSafeReleaseNULL(ec);
-    IOACPIPlatformDevice *wd = OSDynamicCast(IOACPIPlatformDevice, IORegistryEntry::fromPath("IOACPIPlane:/_SB/WDGO"));
+    IOACPIPlatformDevice *wd = acpiDevice("IOACPIPlane:/_SB/WDGO");
     if (!wd) { RLOG("no WDGO ACPI device (SSDT-DGPU-ON not loaded): cannot attach the dGPU"); return false; }
     UInt32 st = 0xFF, i1 = 0xFF, i2 = 0xFF, i3 = 0xFF;
     RLOG("calling DGON");
