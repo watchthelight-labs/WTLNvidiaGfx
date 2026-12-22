@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+Not run on hardware: the kext and tool changes were compiled and tested on a host with stubs only.
+
+- nvgfx-boost: `rm_open` closes its IOKit connection and descriptor on every failure path. The daemon retries every
+  two seconds while the driver is not ready, and each failed try used to leak both until launchd's descriptor limit
+  stopped it for good.
+- Driver update: `BOOST=0` written by nvgfx-boost survives the update. The boost installer says so when
+  `nvrm610.conf` does not exist yet instead of skipping the line silently.
+- Driver uninstall: stops and removes the nvgfx-boost LaunchDaemon, which has KeepAlive and kept asking a removed
+  driver for a connection.
+- NVRM: the TGP mode manager (`nvrmtgp=1`) sends the control again after a sleep. As read from RM source (not measured),
+  the GSP boots again on resume with the mode off and the manager did not know, so the GPU would stay at the 50 W VBIOS
+  limit while `debug.nvgfx_tgp_state` read 1. Its `debug.nvgfx_tgp_*` sysctls are unregistered
+  when it stops. Not run on hardware.
+- Docs: `nvgfx-smi` is no longer called read-only (`--ctrl` and `--phys` send raw controls). `NVGFX.md` and the README
+  list only the boot-args, sysctls, switches and files this revision has, and the patch name is `615-viewport-scaling.patch`.
+
 ## 2.6.2-nvgfx.1 (fork, booted 2026-10-27)
 
 Booted on the Legion 5 15IAX10 (RTX 5070 Laptop, macOS 26.7.1 25G241, BIOS Discrete) on 2026-10-27 (N-294): Metal 3,
