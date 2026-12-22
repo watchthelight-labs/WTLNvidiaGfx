@@ -390,7 +390,7 @@ static IOSimpleLock *nv_pm_lock = NULL;
 static nv_xnu_alloc *nv_pm_head = NULL;
 static SInt64 nv_pm_alias_n = 0, nv_pm_alias_live = 0, nv_pm_foreign_n = 0, nv_pm_deferred_n = 0, nv_pm_deferred_rel = 0,
               nv_pm_pinned_n = 0, nv_pm_pinned_bytes = 0, nv_pm_dev_alias_n = 0, nv_pm_dev_refused_n = 0, nv_pm_stale_n = 0,
-              nv_pm_nolist_n = 0, nv_pm_chat_n = 0, nv_pm_chat_dropped = 0, nv_pm_owner_mismatch_n = 0;
+              nv_pm_nolist_n = 0, nv_pm_chat_n = 0, nv_pm_chat_dropped = 0, nv_pm_owner_mismatch_n = 0, nv_pm_bar_unpriv_n = 0;
 static const char *nv_pm_selftest = "not run";
 // A RAM allocation is keyed on its physical range alone; a client that presents
 // another client's range would otherwise resolve to that client's buffer. The
@@ -405,7 +405,7 @@ struct nv_pm_ev { NvU64 t_s, phys, size, extra; NvU32 kind; };
 static nv_pm_ev nv_pm_ring[48]; static unsigned nv_pm_ring_n = 0;
 static const char *const nv_pm_kind[] = { "?", "ALIAS(first 8)", "FOREIGN-KMAP", "FREE-DEFERRED", "FREE-PINNED(leaked)",
                                           "DEVMAP-RAM-ALIASED", "DEVMAP-REFUSED", "STALE-CTX-REFUSED", "DEFERRED-RELEASED",
-                                          "MAP-OWNER-MISMATCH" };
+                                          "MAP-OWNER-MISMATCH", "BAR-MAP-UNPRIV" };
 static void nv_pm_note(NvU32 kind, NvU64 phys, NvU64 size, NvU64 extra)
 {
     NvU64 ns = 0; absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
@@ -413,7 +413,7 @@ static void nv_pm_note(NvU32 kind, NvU64 phys, NvU64 size, NvU64 extra)
     nv_pm_ev &e = nv_pm_ring[nv_pm_ring_n % 48]; nv_pm_ring_n++;
     e.t_s = ns / 1000000000ULL; e.phys = phys; e.size = size; e.extra = extra; e.kind = kind;
     if (nv_pm_lock) IOSimpleLockUnlock(nv_pm_lock);
-    kprintf("NVRM-xnu: PHYSMAP %s phys 0x%llx +0x%llx extra 0x%llx\n", kind < 10 ? nv_pm_kind[kind] : "?", phys, size, extra);
+    kprintf("NVRM-xnu: PHYSMAP %s phys 0x%llx +0x%llx extra 0x%llx\n", kind < 11 ? nv_pm_kind[kind] : "?", phys, size, extra);
 }
 static bool nv_pm_match(const nv_xnu_alloc *a, NvU64 start, NvU64 size, NvU64 *off)
 {
@@ -562,16 +562,16 @@ static int nv_pm_sysctl SYSCTL_HANDLER_ARGS
     const size_t cap = 8192; char *buf = (char *)IOMalloc(cap); if (!buf) return ENOMEM;
     size_t h = 0; int w;
     w = snprintf(buf, cap, "selftest %s\nkernel-alias %lld (live %lld) | FOREIGN-KMAP %lld | FREE-DEFERRED %lld (released %lld) | "
-                 "FREE-PINNED %lld (%lld KB leaked) | DEVMAP-RAM-ALIASED %lld | DEVMAP-REFUSED %lld | STALE-CTX %lld | MAP-OWNER-MISMATCH %lld | "
+                 "FREE-PINNED %lld (%lld KB leaked) | DEVMAP-RAM-ALIASED %lld | DEVMAP-REFUSED %lld | STALE-CTX %lld | MAP-OWNER-MISMATCH %lld | BAR-MAP-UNPRIV %lld | "
                  "unlisted-free %lld | kprintf dropped %lld\nevents (%u):\n", nv_pm_selftest, nv_pm_alias_n, nv_pm_alias_live, nv_pm_foreign_n, nv_pm_deferred_n,
                  nv_pm_deferred_rel, nv_pm_pinned_n, nv_pm_pinned_bytes >> 10, nv_pm_dev_alias_n, nv_pm_dev_refused_n, nv_pm_stale_n,
-                 nv_pm_owner_mismatch_n, nv_pm_nolist_n, nv_pm_chat_dropped, nv_pm_ring_n);
+                 nv_pm_owner_mismatch_n, nv_pm_bar_unpriv_n, nv_pm_nolist_n, nv_pm_chat_dropped, nv_pm_ring_n);
     if (w > 0) h = (size_t)w < cap ? (size_t)w : cap - 1;
     if (nv_pm_lock) IOSimpleLockLock(nv_pm_lock);
     unsigned n = nv_pm_ring_n < 48 ? nv_pm_ring_n : 48;
     for (unsigned i = 0; i < n && h < cap - 160; i++) {
         const nv_pm_ev &e = nv_pm_ring[(nv_pm_ring_n - n + i) % 48];
-        w = snprintf(buf + h, cap - h, "  t+%llus %s phys 0x%llx +0x%llx extra 0x%llx\n", e.t_s, e.kind < 10 ? nv_pm_kind[e.kind] : "?", e.phys, e.size, e.extra);
+        w = snprintf(buf + h, cap - h, "  t+%llus %s phys 0x%llx +0x%llx extra 0x%llx\n", e.t_s, e.kind < 11 ? nv_pm_kind[e.kind] : "?", e.phys, e.size, e.extra);
         if (w > 0) h += (size_t)w;
     }
     if (nv_pm_lock) IOSimpleLockUnlock(nv_pm_lock);
@@ -584,12 +584,33 @@ SYSCTL_PROC(_debug, OID_AUTO, nvrm_physmap, CTLTYPE_STRING | CTLFLAG_RD | CTLFLA
 static bool nv_pm_registered = false;
 
 #include <pexpert/pexpert.h>
+#include "nvrm_caller_policy.h"
 static bool nv_pm_owner_enforce(void)
 {
     static int on = -1;
     // enforce unless explicitly disabled with nvrmmapowner=0 (a no-rebuild recovery valve)
     if (on < 0) { int v = 1; PE_parse_boot_argn("nvrmmapowner", &v, sizeof(v)); on = v ? 1 : 0; }
     return on != 0;
+}
+// <wtl> Register space for callers that are not root or WindowServer. Counted and logged always; refused only with
+// the boot-arg nvrmbarmap=1, because NVK in an ordinary process maps the usermode doorbell page of bar0.
+static bool nv_pm_bar_enforce_on(void)
+{
+    static int on = -1;
+    if (on < 0) { uint32_t v = 0; PE_parse_boot_argn("nvrmbarmap", &v, sizeof v); on = (v == 1) ? 1 : 0; }
+    return on != 0;
+}
+extern "C" bool nv_pm_bar_map_admit(NvU64 start, NvU64 size, int pid)
+{
+    const uint32_t uid = (uint32_t)kauth_getuid();
+    const int inAny = nv_pm_is_gpu(start, size), inFb = nv_pm_is_gpu_fb(start, size);
+    const int priv = nvrm_uid_privileged(uid);
+    if (!nvrm_bar_map_unpriv(inAny, inFb, priv)) return true;
+    // Every ordinary NVK process maps the doorbell page: all are counted, only the first few leave a line and a ring entry
+    // (a refusal is always noted below). extra: uid in the high half, pid in the low.
+    if (OSIncrementAtomic64((volatile SInt64 *)&nv_pm_bar_unpriv_n) < 8) nv_pm_note(10, start, size, ((NvU64)uid << 32) | (NvU32)pid);
+    if (!nvrm_bar_map_admit(inAny, inFb, priv, nv_pm_bar_enforce_on())) { nv_pm_dev_refused(start, size); return false; }
+    return true;
 }
 // Kernel addresses of one macOS build (24G830), used only by the class-F panic hunt's page-table sentinel. Shipped
 // builds leave them out: on any other build they point at unrelated memory, and in the binary they are a ready-made

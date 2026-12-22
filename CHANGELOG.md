@@ -25,6 +25,10 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
   fails the GPU at the first RPC timeout instead of the third (6 s each), and the periodic health check treats a dead
   heartbeat as fatal. A slow GSP with a live heartbeat keeps RM's count. `nvregdwords=RmGspTimeoutClassification=0`
   turns it off again. Port of c7865c0e by NullMoth Systems. Not run on hardware.
+- NVRM: a register-space mapping asked for by a caller that is not root or WindowServer is counted and logged
+  (`PHYSMAP BAR-MAP-UNPRIV`, with uid and pid; the count has every one, only the first eight leave a line). Nothing is
+  refused by default. Refusing is opt-in with `nvrmbarmap=1`, because NVK in an ordinary process maps the usermode
+  doorbell page of bar0. Port of f9e3dd03 by NullMoth Systems, observe-only. Not run on hardware.
 - nvgfx-boost: `rm_open` closes its IOKit connection and descriptor on every failure path. The daemon retries every
   two seconds while the driver is not ready, and each failed try used to leak both until launchd's descriptor limit
   stopped it for good.
