@@ -5,6 +5,8 @@
  * NVIDIA's NVPCF driver; on Linux nvidia-powerd does. GSP lifts the enforced limit to 115 W as soon as
  * it gets INTERNAL_PMGR_PFM_REQ_HNDLR_CONFIGURE_TGP_MODE with bEnable=1. With boot-arg nvrmtgp=1 this file does that
  * once the GPU is up, only on AC (_PSR), and follows plug and unplug with a 5 s poll.
+ * After a sleep the GSP should boot again with the TGP mode off (read from RM, not measured); NVRM::gpuResume calls nvgfx_power_resume() and the next
+ * tick sends the control again.
  *
  *   debug.nvgfx_tgp_enable       RW  1 = auto (on while on AC), 0 = force off (live rollback)
  *   debug.nvgfx_tgp_state        RO  what GSP was last told: 0 off, 1 on, -1 nothing yet
@@ -108,6 +110,17 @@ extern "C" void nvgfx_power_start(nv_state_t *nv)
     gTgpCall = thread_call_allocate(nvgfx_tgp_tick, NULL);
     if (!gTgpCall) { kprintf("NVRM-xnu: nvgfx TGP: no thread call\n"); return; }
     kprintf("NVRM-xnu: nvgfx TGP mode manager armed (nvrmtgp=1), first check in %u ms\n", NVGFX_TGP_FIRST_MS);
+    nvgfx_tgp_arm(NVGFX_TGP_FIRST_MS);
+}
+
+// As read from RM source (not measured), GSP-RM is unloaded by the sleep and boots again with the TGP mode at its default,
+// while gTgpState still says what was sent before. Forget it so the next tick sends the control again, and poll again
+// if the manager had given up.
+extern "C" void nvgfx_power_resume(void)
+{
+    if (!gTgpCall || gTgpStopping) return;
+    gTgpState = -1;
+    gTgpFails = 0;
     nvgfx_tgp_arm(NVGFX_TGP_FIRST_MS);
 }
 

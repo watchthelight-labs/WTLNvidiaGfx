@@ -35,6 +35,7 @@ extern "C" {
 #include "nvrm_physctl_abi.h"
 extern "C" void nvgfx_power_start(nv_state_t *nv);
 extern "C" void nvgfx_power_stop(void);
+extern "C" void nvgfx_power_resume(void);
 extern "C" NV_STATUS rm_nvgfx_phys_control(nv_state_t *nv, NvU32 mode, NvU32 hClient, NvU32 hObject, NvU32 cmd,
                                            void *pParams, NvU32 paramsSize);
 // </wtl>
@@ -1533,6 +1534,7 @@ void NVRM::gpuResume()
     nvkms_xnu_resume(fNv.gpu_id, ok);
     nv_xnu_pm_open();   // also when lost: RM then answers the waiting calls with errors instead of leaving them blocked
     setProperty("nvrm-pm", ok ? "running" : "lost (resume failed)");
+    if (ok) nvgfx_power_resume();   // <wtl> GSP booted again with the TGP mode off: send it again (nvrm_power.cpp)
     uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
     LOG("wake #%u: rm_power_management(RESUME) -> 0x%x, user channels restarted -> 0x%x, %llu ms - %s", fPmCycles,
         (unsigned)st, (unsigned)cst, ns / 1000000ULL,
