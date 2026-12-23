@@ -1,0 +1,123 @@
+// Two threads in the AGDC kext at once. The kext is the real source, the kernel is agdc_model.h. A case runs once for
+// every way its threads can be interleaved with up to so many preemptions; with 0 it is one thread and the answers have
+// to be right. "undo" names what the kext has against a fault, as a regular expression and its replacement: with that
+// undone the case below it has to fail. AGDC_TRACE=1 prints the failing sequence, AGDC_DEPTH=3 tries more, AGDC_RUNS=1
+// counts. The same file tests all copies of the kext: XeGfxAGDC in WTLIntelGfx, NVRMAGDC and the older NVRM/agdc, which
+// has no table, in WTLNvidiaGfx.
+// <wtl> fork: nvgfx | author: watchthelight </wtl>
+#include "agdc_model.h"
+
+static struct Case { const char *name, *what; void (*body)(); int preemptions; } gCases[24]; static int gCount;
+struct Add { Add(const char *n, int p, const char *w, void (*b)()) { gCases[gCount++] = { n, w, b, p }; } };
+#define CASE(name, preemptions, what) static void name(); static Add add_##name(#name, preemptions, what, name); static void name()
+
+#pragma pack(push, 1)
+struct Reply { uint64_t ports, a, b, c; uint32_t count[4], heads; uint64_t pci, fb[20]; };   // 0x980 as user space gets it
+struct Link { int32_t id; uint8_t x[0x28]; uint64_t pixelClock; uint8_t y[0x7c]; };           // 0x921
+#pragma pack(pop)
+static_assert(sizeof(Reply) == 0xdc && sizeof(Link) == 0xb0, "the sizes Apple asks for");
+static const char *const kName[] = { "fb0", "fb1", "fb2", "fb3" };
+static IOService *gRoot, *gPci, *gFB[4], *gLoader, *gDC; static bool gIntel, gTable; static const char *gFBClass;
+
+static IOService *plug(int i) { return gFB[i] = m_nub(kName[i], gFBClass, gPci, i); }
+static void boot(int heads)      // the kext is loaded and idle, the GPU has that many framebuffers
+{
+    for (IOService *&f : gFB) f = nullptr;
+    gRoot = m_nub("IOResources", "IOResources", nullptr, -1); if (!m_load()) m_fault("the kext did not load");
+    gLoader = m_new("AGDCLoader"); gLoader->attach(gRoot); if (!gLoader->start(gRoot)) m_fault("the loader did not start");
+    gIntel = !strcmp(gLoader->cls, "XeGfxAGDCLoader"); gTable = m_text("_fbmap") != nullptr;      // no table: the one-head copy
+    gFBClass = gIntel ? "IONDRVFramebuffer" : "NVRMNVDAFramebuffer";
+    gPci = m_nub("the GPU", "IOPCIDevice", gRoot, gIntel ? 0x8086 : 0x10de); for (int i = 0; i < heads; i++) plug(i);
+}
+static void serve()      // the switch is written, the service comes up
+{
+    m_write("_agdc", 1); m_settle(); gDC = m_service("DeviceControl");
+    if (!gDC || m_read("_agdc") != 1) m_fault("the service is not up (state %lld)", m_read("_agdc"));
+}
+static void up(int heads) { boot(heads); serve(); }
+static void stopLoader(void *) { gLoader->stop(gRoot); gLoader->detach(gRoot); gLoader->release(); }
+static void down() { m_spawn(stopLoader, nullptr, true); m_join(); m_unload(); }      // IOKit's terminate thread stops the loader
+
+static void look(unsigned heads, unsigned slowMs = 0)      // one 0x980 request; 0 heads: any whole table will do
+{
+    Reply r; IOReturn e = m_vendor(gDC, 0x980, nullptr, &r, sizeof r, slowMs); if (e == kIOReturnNotReady) return;
+    if (e) { m_fault("0x980 was refused (%#x)", e); return; }
+    if (!heads) heads = r.heads == 2 ? 2 : 1;
+    if (!gTable) heads = 1;
+    if (r.heads != heads || r.count[0] != heads || r.count[3] != heads || r.ports != ((1ull << heads) - 1) << 1 || r.pci != gPci->id)
+        m_fault("the reply has %u framebuffer(s), ports %#llx: it should have %u", r.heads, (unsigned long long)r.ports, heads);
+    for (unsigned i = 0; i < 20; i++) if (r.fb[i] != (i < heads ? gFB[i]->id : 0)) m_fault("entry %u of the reply is not %s", i, i < heads ? kName[i] : "empty");
+}
+static void link(int i, IOReturn want)      // one link query; want 1: an answer or a refusal
+{
+    Link l = {}; l.id = i; IOReturn e = m_vendor(gDC, 0x921, &l, &l, sizeof l); if (e == kIOReturnNotReady) return;
+    if (want == 1 ? e && e != kIOReturnNotFound && e != kIOReturnBadArgument : e != want) m_fault("the link query for %s gives %#x", kName[i], e);
+    if (!e && (l.id != i || l.pixelClock != 600000000u + (unsigned)i)) m_fault("the link query for %s describes another one", kName[i]);
+}
+static void open() { gDC->refs++; gDC->links++; } static void close() { gDC->links--; if (--gDC->refs <= 0) gDC->free(); }      // a client's connection holds the service
+static void client(void *heads) { look((unsigned)(uintptr_t)heads); close(); }      // one that was open before the threads start
+
+// ---- the framebuffer table and 0x980
+// undo: IOLock(Lock|Unlock)\( => (void)(
+CASE(requests, 3, "two 0x980 requests at once")
+{
+    up(2); open(); open(); m_spawn(client, (void *)2); m_spawn(client, (void *)2); m_join();
+    if (gTable && m_read("_rescans") != 1) m_fault("%lld rescans within a second", m_read("_rescans"));
+    down();
+}
+
+CASE(late, 0, "a framebuffer that starts late is in the first reply, a later one within a second")
+{
+    up(1); if (!gTable) { down(); return; }
+    plug(1); look(2); plug(2); look(2); m_pass(999); look(2); m_pass(1); look(3); look(3);
+    if (m_read("_rescans") != 2) m_fault("%lld rescans for two new framebuffers", m_read("_rescans"));
+    down();
+}
+
+CASE(others, 0, "the framebuffer of another GPU and one behind a hole are left out")
+{
+    boot(0); plug(0); m_nub("fbX", gFBClass, m_nub("another GPU", "IOPCIDevice", gRoot, 0x1002), 1); plug(2); serve(); look(1); down();
+}
+CASE(bare, 0, "no framebuffer left: the first one is reported, and still held")
+{
+    up(2); m_pass(1000); m_remove(gFB[0]); m_remove(gFB[1]); look(1); look(1); down();
+}
+
+// ---- the link query (K5)
+CASE(answers, 0, "the answers, one at a time")
+{
+    up(2); look(2); look(2); link(0, kIOReturnUnsupported); m_write("_k5", 1);
+    link(0, 0); link(1, gTable ? 0 : (int)kIOReturnBadArgument); link(2, kIOReturnBadArgument);
+    char t[64]; snprintf(t, sizeof t, "n=2 [0]id %#llx [1]id %#llx", (unsigned long long)gFB[0]->id, (unsigned long long)gFB[1]->id);
+    if (gTable && strcmp(t, m_text("_fbmap"))) m_fault("the table reads '%s'", m_text("_fbmap"));
+    down();
+}
+
+// ---- the switch
+CASE(fails, 0, "a start that Apple's class refuses leaves nothing behind, and the next one works")
+{
+    boot(2); m_failStart = true; m_write("_agdc", 1); m_settle();
+    if (m_read("_agdc") != -5 || m_service("DeviceControl")) m_fault("a refused start reads %lld", m_read("_agdc"));
+    m_failStart = false; serve(); if (gDC) look(2); down();
+}
+
+CASE(again, 0, "off and on again, while a process keeps the old service open")
+{
+    up(2); look(2); IOService *was = gDC; was->retain(); int e = m_write("_agdc", 0);
+    if (gIntel) { if (e != EPERM) m_fault("0 is accepted on the Intel GPU"); was->release(); down(); return; }
+    m_settle(); if (e || m_read("_agdc") != 2 || m_service("DeviceControl")) m_fault("the service is still up");
+    serve(); look(2); was->release();
+    if (gTable && strncmp(m_text("_fbmap"), "n=2 ", 4)) m_fault("the table reads '%s' while the service is up", m_text("_fbmap"));
+    look(2); down();
+}
+
+int main(int argc, char **argv)
+{
+    int bad = 0, ran = 0;
+    for (int c = 0; c < gCount; c++) {
+        bool want = argc < 2; for (int i = 1; i < argc; i++) want |= !strcmp(argv[i], gCases[c].name);
+        if (want) { ran++; int f = m_case(gCases[c].what, gCases[c].body, gCases[c].preemptions); bad += f; if (!f) printf("ok: %s: %s\n", gCases[c].name, gCases[c].what); }
+    }
+    if (!ran) printf("FAIL: no such case\n");
+    return bad || !ran;
+}
