@@ -65,6 +65,9 @@ public:
     // The slot table every reply is read from. Several clients can ask at once, so it is read and replaced only under fLock.
     // It belongs to the service: a call that still runs while the service is taken down finds it whole, free() comes later.
     IOLock *fLock; NVAGDCTable fTable; uint64_t fSwapped;   // fSwapped: when a request last replaced the table, 0 = never
+    // Apple's class turns the pointers of a 0x980 reply into registry ids only after our function has returned. So the table
+    // that was replaced last keeps its references until the next one is replaced, at least a second later.
+    NVAGDCTable fLast;
     virtual void free(void) APPLE_KEXT_OVERRIDE;
     using AppleGraphicsDeviceControl::vendor_doDeviceAttribute;
     virtual IOReturn vendor_doDeviceAttribute(unsigned int cmd, unsigned long *in, unsigned long inSize,
@@ -126,7 +129,7 @@ static void nvdaAgdcRescanForReply(NVDADeviceControl *dc)
     IOLockLock(dc->fLock);
     const unsigned before = dc->fTable.n; due = nvdaAgdcRescanDue(dc, &now);
     if (due) {
-        NVAGDCTable gone = dc->fTable; dc->fTable = t; t = gone;
+        NVAGDCTable gone = dc->fLast; dc->fLast = dc->fTable; dc->fTable = t; t = gone;
         dc->fSwapped = now; strlcpy(gAgdcFBMap, map, sizeof gAgdcFBMap);
     }
     IOLockUnlock(dc->fLock);
@@ -181,6 +184,7 @@ void NVDADeviceControl::free(void)
 {
     if (!gAgdc && fTable.n) snprintf(gAgdcFBMap, sizeof gAgdcFBMap, "released (the last table had %u slot(s))", fTable.n);
     nvdaAgdcRelease(&fTable);
+    nvdaAgdcRelease(&fLast);
     if (fLock) IOLockFree(fLock);
     AppleGraphicsDeviceControl::free();
 }

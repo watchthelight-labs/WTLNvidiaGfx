@@ -74,6 +74,13 @@ CASE(late, 0, "a framebuffer that starts late is in the first reply, a later one
     down();
 }
 
+static void unplugOnce(void *) { m_pass(1000); m_remove(gFB[1]); look(0); m_pass(999); look(0); }
+// undo: gone = dc->fLast; dc->fLast = dc->fTable; => gone = dc->fTable;
+CASE(reply, 2, "a framebuffer goes away while Apple's code still reads a reply")
+{
+    up(2); open(); m_spawn(client); m_spawn(unplugOnce); m_join(); down();
+}
+
 CASE(others, 0, "the framebuffer of another GPU and one behind a hole are left out")
 {
     boot(0); plug(0); m_nub("fbX", gFBClass, m_nub("another GPU", "IOPCIDevice", gRoot, 0x1002), 1); plug(2); serve(); look(1); down();
