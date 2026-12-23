@@ -65,6 +65,16 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
 - NMIntelFB: a README in the folder says this copy is upstream's 0.1, which hung display 14 machines, and that the fix is on `xe-2.6.2`.
 - Docs: `nvgfx-smi` is no longer called read-only (`--ctrl` and `--phys` send raw controls). `NVGFX.md` and the README
   list only the boot-args, sysctls, switches and files this revision has, and the patch name is `615-viewport-scaling.patch`.
+- NVRMAGDC: the table of framebuffers it reports to WindowServer is filled aside and swapped in under a lock. Before,
+  two requests at once could release a framebuffer twice or get half a table. A replaced table keeps its references for
+  a second or longer, because Apple's class reads a reply once more after it was given. A framebuffer that was there a
+  second before a request is in the reply, even when another request was held up in between. The link query holds the
+  framebuffers it reads. The service holds its framebuffer and PCI device until no call can run on it. Two writes of
+  `debug.nvrmfb_agdc` at once start one service, and an unload cancels a start that is still queued and waits up to two
+  seconds for one that runs. The older copy in `kexts/NVRM/agdc` has no table; it gets the changes to the service and
+  the switch. Host test `tools/test_agdc_lock.py`. Not run on hardware.
+- NVRMAGDC: it does not start when this macOS has Apple's class in another size than the header says, and
+  `debug.nvrmfb_agdc` reads -6 then. Before, its own fields would have lain on top of the class's. Not run on hardware.
 
 ## 2.6.2-nvgfx.1 (fork, booted 2026-10-27)
 
