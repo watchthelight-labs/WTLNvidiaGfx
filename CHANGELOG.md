@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Not run on hardware: compiled only (the one error left is a `strnstr` mismatch with the kernel SDK that was there before).
+
+- IGPUConsoleRange: `debug.wtlacpi`, which evaluates any ACPI method as root, is only registered when the boot-arg
+  `wtlacpi=1` is set. The read-only `debug.wtlacpi_log` stays. A registry entry that is not an ACPI device is released
+  instead of leaked.
+
 ## 2.6.2
 
 - The same driver as 2.6.0, released with fixes to the 1401 apps for Mac and Windows.
