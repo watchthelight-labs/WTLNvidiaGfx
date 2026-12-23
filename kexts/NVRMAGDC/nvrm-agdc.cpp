@@ -191,7 +191,6 @@ static int gAgdcState = 0; static NVDADeviceControl *gAgdc = nullptr; static thr
 static IOService *gAgdcFBRef = nullptr;
 void NVDADeviceControl::free(void)
 {
-    if (!gAgdc && fTable.n) snprintf(gAgdcFBMap, sizeof gAgdcFBMap, "released (the last table had %u slot(s))", fTable.n);
     nvdaAgdcRelease(&fTable);
     for (NVAGDCTable &t : fLast) nvdaAgdcRelease(&t);
     if (fLock) IOLockFree(fLock);
@@ -276,7 +275,10 @@ static void nvdaAgdcWorkBody(void)
         FBLOG("AGDC: UP on %s — %u framebuffer slot(s), maxFramebuffers %d; vendor calls %lld, refused %lld (last %#x)", pci->getName(), n, gAgdcMaxFBOut, gAgdcCmds, gAgdcUnsupported, gAgdcLastRefused);
     } else if (gAgdcWant == 0 && gAgdc) {
         NVDADeviceControl *d = gAgdc; gAgdc = nullptr;
-        bool ok = d->terminate(kIOServiceRequired | kIOServiceSynchronous); d->release(); gAgdcState = 2;
+        bool ok = d->terminate(kIOServiceRequired | kIOServiceSynchronous);
+        // here and not in free(): a client can hold the old service until the next one is up, and its table is in the text by then
+        IOLockLock(d->fLock); snprintf(gAgdcFBMap, sizeof gAgdcFBMap, "released (the last table had %u slot(s))", d->fTable.n); IOLockUnlock(d->fLock);
+        d->release(); gAgdcState = 2;
         FBLOG("AGDC: terminate -> %d (a reboot is the certain way back; this is the polite one)", ok);
     }
 }

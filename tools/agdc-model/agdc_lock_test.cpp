@@ -215,6 +215,16 @@ CASE(again, 0, "off and on again, while a process keeps the old service open")
     if (gTable && strncmp(m_text("_fbmap"), "n=2 ", 4)) m_fault("the table reads '%s' while the service is up", m_text("_fbmap"));
     look(2); down();
 }
+static void closeOld(void *p) { IOService *was = (IOService *)p; was->links--; if (--was->refs <= 0) was->free(); }
+// undo NVRMAGDC: nvdaAgdcRelease\(&fTable\); => if (!gAgdc) strlcpy(gAgdcFBMap, "released", sizeof gAgdcFBMap); nvdaAgdcRelease(&fTable);
+CASE(map, 2, "that process closes the old service while the new one comes up: the text is the new table's")
+{
+    up(2); if (gIntel || !gTable) { down(); return; }
+    IOService *was = gDC; open(); m_write("_agdc", 0); m_settle(); if (strncmp(m_text("_fbmap"), "released ", 9)) m_fault("the table reads '%s' without a service", m_text("_fbmap"));
+    m_spawn(closeOld, was); m_spawn(onAndWait); m_join(); gDC = m_service("DeviceControl");
+    if (!gDC || strncmp(m_text("_fbmap"), "n=2 ", 4)) m_fault("the table reads '%s' while the service is up", m_text("_fbmap"));
+    down();
+}
 
 int main(int argc, char **argv)
 {
