@@ -48,12 +48,14 @@ static int    gAgdcLogged = 0;
 class NVDADeviceControl : public AppleGraphicsDeviceControl {
     OSDeclareDefaultStructors(NVDADeviceControl)
 public:
-    IOService *fPci; IOService *fFB;
+    IOService *fPci; IOService *fFB;   // held until free(), as a call can outlive terminate()
+    virtual void free(void) APPLE_KEXT_OVERRIDE;
     using AppleGraphicsDeviceControl::vendor_doDeviceAttribute;
     virtual IOReturn vendor_doDeviceAttribute(unsigned int cmd, unsigned long *in, unsigned long inSize,
                                               unsigned long *out, unsigned long *outSize, IOExternalMethodArguments *args) APPLE_KEXT_OVERRIDE;
 };
 OSDefineMetaClassAndStructors(NVDADeviceControl, AppleGraphicsDeviceControl)
+void NVDADeviceControl::free(void) { OSSafeReleaseNULL(fFB); OSSafeReleaseNULL(fPci); AppleGraphicsDeviceControl::free(); }
 
 static IOReturn nvdaK5Answer(IOService *fb, unsigned int cmd, unsigned long *in, unsigned long inSize, unsigned long *out, unsigned long *outSize)
 {
@@ -127,14 +129,16 @@ static void nvdaAgdcWorkBody(void)
         NVDADeviceControl *d = OSTypeAlloc(NVDADeviceControl);
         if (!d) { gAgdcState = -2; FBLOG("AGDC: alloc failed"); nvdaAgdcDropFB(); return; }
         if (!d->init(nullptr)) { gAgdcState = -3; FBLOG("AGDC: init failed"); d->release(); nvdaAgdcDropFB(); return; }
-        d->fPci = pci; d->fFB = fb;
-        if (!d->attach(pci)) { gAgdcState = -4; FBLOG("AGDC: attach(%s) failed", pci->getName()); d->release(); nvdaAgdcDropFB(); return; }
-        if (!d->start(pci)) { gAgdcState = -5; FBLOG("AGDC: AppleGraphicsDeviceControl::start failed (vendor calls so far %lld)", gAgdcCmds); d->detach(pci); d->release(); nvdaAgdcDropFB(); return; }
+        // terminate() gives up on a running call after 15 s and does not wait at all on IOKit's terminate thread (a kext unload),
+        // so both belong to the service from here on: d->release() lets go of them
+        pci->retain(); d->fPci = pci; d->fFB = fb; gAgdcFBRef = nullptr;
+        if (!d->attach(pci)) { gAgdcState = -4; FBLOG("AGDC: attach(%s) failed", pci->getName()); d->release(); return; }
+        if (!d->start(pci)) { gAgdcState = -5; FBLOG("AGDC: AppleGraphicsDeviceControl::start failed (vendor calls so far %lld)", gAgdcCmds); d->detach(pci); d->release(); return; }
         gAgdc = d; gAgdcState = 1;
         FBLOG("AGDC: UP on %s — vendor calls %lld, refused %lld (last %#x)", pci->getName(), gAgdcCmds, gAgdcUnsupported, gAgdcLastRefused);
     } else if (gAgdcWant == 0 && gAgdc) {
         NVDADeviceControl *d = gAgdc; gAgdc = nullptr;
-        bool ok = d->terminate(kIOServiceRequired | kIOServiceSynchronous); d->release(); nvdaAgdcDropFB(); gAgdcState = 2;
+        bool ok = d->terminate(kIOServiceRequired | kIOServiceSynchronous); d->release(); gAgdcState = 2;
         FBLOG("AGDC: terminate -> %d (a reboot is the certain way back; this is the polite one)", ok);
     }
 }

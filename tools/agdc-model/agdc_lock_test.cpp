@@ -108,6 +108,25 @@ CASE(answers, 0, "the answers, one at a time")
     down();
 }
 
+// ---- the service is taken down while a client calls
+static void askBoth(void *) { look(0); link(0, 1); close(); }
+static void allGone(void *) { stopLoader(nullptr); for (IOService *&f : gFB) if (f) m_remove(f); m_remove(gPci); }
+CASE(unload, 2, "the kext is unloaded while a client calls")
+{
+    up(2); m_write("_k5", 1); open(); m_spawn(askBoth); m_spawn(allGone, nullptr, true); m_join(); m_unload();
+}
+// undo: d->release\(\); gAgdcState = 2; => OSSafeReleaseNULL(d->fFB); d->release(); gAgdcState = 2;
+CASE(unload1, 2, "the same with a framebuffer that has no index, so the reply names the one the service began with")
+{
+    boot(0); gFB[0] = m_nub("fb0", gFBClass, gPci, -1); serve(); open(); m_spawn(client); m_spawn(allGone, nullptr, true); m_join(); m_unload();
+}
+static void askSlow(void *) { look(0, 20000); close(); }
+static void off(void *) { if (m_write("_agdc", 0)) return; m_settle(); m_remove(gFB[0]); m_remove(gFB[1]); }      // the Intel kext takes no 0
+CASE(slow, 2, "a client's call takes longer than terminate waits")
+{
+    up(2); open(); m_spawn(askSlow); m_spawn(off); m_join(); down();
+}
+
 // ---- the switch
 CASE(fails, 0, "a start that Apple's class refuses leaves nothing behind, and the next one works")
 {
