@@ -64,10 +64,11 @@ public:
     IOService *fPci; IOService *fFB;   // held until free(), as a call can outlive terminate()
     // The slot table every reply is read from. Several clients can ask at once, so it is read and replaced only under fLock.
     // It belongs to the service: a call that still runs while the service is taken down finds it whole, free() comes later.
-    IOLock *fLock; NVAGDCTable fTable; uint64_t fSwapped;   // fSwapped: when a request last replaced the table, 0 = never
-    // Apple's class turns the pointers of a 0x980 reply into registry ids only after our function has returned. So the table
-    // that was replaced last keeps its references until the next one is replaced, at least a second later.
-    NVAGDCTable fLast;
+    IOLock *fLock; NVAGDCTable fTable; uint64_t fScanned;   // fScanned: when the scan behind the table began, 0 = no request made it
+    // Apple's class turns the pointers of a 0x980 reply into registry ids only after our function has returned. So a table that
+    // was replaced keeps its references until two more have been replaced. That takes a second or longer: a request scans only
+    // when it finds a table that was begun a second ago, and puts its own in place only if that one is still there.
+    NVAGDCTable fLast[2];
     virtual void free(void) APPLE_KEXT_OVERRIDE;
     using AppleGraphicsDeviceControl::vendor_doDeviceAttribute;
     virtual IOReturn vendor_doDeviceAttribute(unsigned int cmd, unsigned long *in, unsigned long inSize,
@@ -111,35 +112,41 @@ static void nvdaAgdcRelease(NVAGDCTable *t) { for (unsigned i = 0; i < kAgdcMaxF
 // slot table used to be scanned only once, when AGDC came up, so a framebuffer that started later -- a monitor
 // plugged in after boot -- was never in the answer: WindowServer then built a single display pipe, the second
 // display's composited frames had no pipe to go to, and the panel showed only its cursor while `screencapture -D 2`
-// showed a full desktop (iop_ok_h0 grew, iop_ok_h1 stayed 0). Re-scan before answering, at most once a second and
-// logging only when the count changes, so the reply is never stale. This runs in the vendor-call context, which
-// holds no registry lock, and nvdaAgdcScan only matches services and reads their properties.
-// The scan fills a table of its own and holds no lock, because matching takes IOKit's. When two requests scan at once, the
-// first to finish puts its table in place and the other one drops its own: one replacement a second at most.
+// showed a full desktop (iop_ok_h0 grew, iop_ok_h1 stayed 0). Re-scan before answering unless the table is less than a
+// second old, logging only when the count changes: a framebuffer that was there a second before the request is in the
+// reply. This runs in the vendor-call context, which holds no registry lock, and nvdaAgdcScan only matches services and
+// reads their properties.
+// The scan fills a table of its own and holds no lock, because matching takes IOKit's. The table is as old as the start of
+// its scan, however long the request was held up since. When two requests scan at once, the first to finish puts its table
+// in place; the other one drops its own and looks again. Two turns are enough: a table that gets in place during the
+// second one was begun after this request.
 static bool nvdaAgdcRescanDue(NVDADeviceControl *dc, uint64_t *now)   // with fLock held
 {
     uint64_t per = 0; nanoseconds_to_absolutetime(1000000000ull, &per); clock_get_uptime(now);
-    return !dc->fSwapped || *now - dc->fSwapped >= per;
+    return !dc->fScanned || *now - dc->fScanned >= per;
 }
 static void nvdaAgdcRescanForReply(NVDADeviceControl *dc)
 {
-    uint64_t now = 0;
-    IOLockLock(dc->fLock); bool due = nvdaAgdcRescanDue(dc, &now); IOLockUnlock(dc->fLock);
-    if (!due) return;
-    NVAGDCTable t; char map[kAgdcFBMapBytes]; nvdaAgdcScan(dc->fPci, &t, map, sizeof map);
-    const unsigned n = t.n;
-    IOLockLock(dc->fLock);
-    const unsigned before = dc->fTable.n; due = nvdaAgdcRescanDue(dc, &now);
-    if (due) {
-        NVAGDCTable gone = dc->fLast; dc->fLast = dc->fTable; dc->fTable = t; t = gone;
-        dc->fSwapped = now; strlcpy(gAgdcFBMap, map, sizeof gAgdcFBMap);
+    for (int turn = 0; turn < 2; turn++) {
+        uint64_t began = 0;
+        IOLockLock(dc->fLock); const bool due = nvdaAgdcRescanDue(dc, &began); const uint64_t seen = dc->fScanned; IOLockUnlock(dc->fLock);
+        if (!due) return;
+        NVAGDCTable t; char map[kAgdcFBMapBytes]; nvdaAgdcScan(dc->fPci, &t, map, sizeof map);
+        const unsigned n = t.n;
+        IOLockLock(dc->fLock);
+        const unsigned before = dc->fTable.n; const bool first = dc->fScanned == seen;
+        if (first) {
+            NVAGDCTable gone = dc->fLast[1]; dc->fLast[1] = dc->fLast[0]; dc->fLast[0] = dc->fTable; dc->fTable = t; t = gone;
+            dc->fScanned = began; strlcpy(gAgdcFBMap, map, sizeof gAgdcFBMap);
+        }
+        IOLockUnlock(dc->fLock);
+        nvdaAgdcRelease(&t);   // the oldest table, or our own if another request was faster
+        if (!first) continue;
+        OSAddAtomic64(1, &gAgdcRescans);
+        if (n != before)
+            FBLOG("AGDC: 0x980 rescan -> %u framebuffer slot(s) (was %u)", n, before);
+        return;
     }
-    IOLockUnlock(dc->fLock);
-    nvdaAgdcRelease(&t);   // what the new table pushed out, or our own if another request was faster
-    if (!due) return;
-    OSAddAtomic64(1, &gAgdcRescans);
-    if (n != before)
-        FBLOG("AGDC: 0x980 rescan -> %u framebuffer slot(s) (was %u)", n, before);
 }
 
 IOReturn NVDADeviceControl::vendor_doDeviceAttribute(unsigned int cmd, unsigned long *in, unsigned long inSize,
@@ -186,7 +193,7 @@ void NVDADeviceControl::free(void)
 {
     if (!gAgdc && fTable.n) snprintf(gAgdcFBMap, sizeof gAgdcFBMap, "released (the last table had %u slot(s))", fTable.n);
     nvdaAgdcRelease(&fTable);
-    nvdaAgdcRelease(&fLast);
+    for (NVAGDCTable &t : fLast) nvdaAgdcRelease(&t);
     if (fLock) IOLockFree(fLock);
     OSSafeReleaseNULL(fFB); OSSafeReleaseNULL(fPci);
     AppleGraphicsDeviceControl::free();

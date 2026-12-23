@@ -206,7 +206,7 @@ void IOLockUnlock(IOLock *l) { aliveLock(l); if (l->owner != gTurn + 1) m_fault(
 void IOLog(const char *fmt, ...) { if (gTrace < 2) return; va_list a; va_start(a, fmt); printf("      "); vprintf(fmt, a); va_end(a); }
 void IOSleep(unsigned ms) { waitFor(nullptr, nullptr, gNow + ms * 1000000ull); } void m_pass(unsigned ms) { point(true, &gNow, true); gNow += ms * 1000000ull; }
 bool PE_parse_boot_argn(const char *, void *, int) { return false; }
-void clock_get_uptime(uint64_t *t) { point(true, &gNow); *t = gNow; } void nanoseconds_to_absolutetime(uint64_t ns, uint64_t *t) { *t = ns; }
+uint64_t m_now() { return gNow; } void clock_get_uptime(uint64_t *t) { point(true, &gNow); *t = gNow; } void nanoseconds_to_absolutetime(uint64_t ns, uint64_t *t) { *t = ns; }
 
 // ---- thread calls: two threads serve them, so that a call without ONCE can overtake itself, as in xnu
 struct MCall { thread_call_func_t fn; void *p0; bool once, pending, again; int running; };

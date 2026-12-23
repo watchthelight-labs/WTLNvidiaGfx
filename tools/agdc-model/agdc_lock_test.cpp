@@ -18,11 +18,13 @@ struct Link { int32_t id; uint8_t x[0x28]; uint64_t pixelClock; uint8_t y[0x7c];
 static_assert(sizeof(Reply) == 0xdc && sizeof(Link) == 0xb0, "the sizes Apple asks for");
 static const char *const kName[] = { "fb0", "fb1", "fb2", "fb3" };
 static IOService *gRoot, *gPci, *gFB[4], *gLoader, *gDC; static bool gIntel, gTable; static const char *gFBClass;
+static uint64_t gPlugged; static bool gHad;      // when fb1 came late, and that a reply had it
 
 static IOService *plug(int i) { return gFB[i] = m_nub(kName[i], gFBClass, gPci, i); }
 static void load(int heads)      // the kext is loaded and its loader not started, the GPU has that many framebuffers
 {
     for (IOService *&f : gFB) f = nullptr;
+    gPlugged = 0; gHad = false;
     gRoot = m_nub("IOResources", "IOResources", nullptr, -1); if (!m_load()) m_fault("the kext did not load");
     gLoader = m_new("AGDCLoader"); gLoader->attach(gRoot); gIntel = !strcmp(gLoader->cls, "XeGfxAGDCLoader");
     gFBClass = gIntel ? "IONDRVFramebuffer" : "NVRMNVDAFramebuffer";
@@ -42,11 +44,15 @@ static void up(int heads) { boot(heads); serve(); }
 static void stopLoader(void *) { gLoader->stop(gRoot); gLoader->detach(gRoot); gLoader->release(); }
 static void down() { m_spawn(stopLoader, nullptr, true); m_join(); m_unload(); }      // IOKit's terminate thread stops the loader
 
-static void look(unsigned heads, unsigned slowMs = 0)      // one 0x980 request; 0 heads: any whole table will do
+// One 0x980 request. 0 heads: any whole table will do, but a late fb1 has to be in it when it came a second before the
+// request, or when a reply before the request had it.
+static void look(unsigned heads, unsigned slowMs = 0)
 {
+    const bool late = gHad || (gPlugged && m_now() >= gPlugged + 1000000000ull);
     Reply r; IOReturn e = m_vendor(gDC, 0x980, nullptr, &r, sizeof r, slowMs); if (e == kIOReturnNotReady) return;
     if (e) { m_fault("0x980 was refused (%#x)", e); return; }
-    if (!heads) heads = r.heads == 2 ? 2 : 1;
+    if (!heads) heads = late || r.heads == 2 ? 2 : 1;
+    gHad |= gPlugged && r.heads == 2;
     if (!gTable) heads = 1;
     if (r.heads != heads || r.count[0] != heads || r.count[3] != heads || r.ports != ((1ull << heads) - 1) << 1 || r.pci != gPci->id)
         m_fault("the reply has %u framebuffer(s), ports %#llx: it should have %u", r.heads, (unsigned long long)r.ports, heads);
@@ -78,11 +84,33 @@ CASE(late, 0, "a framebuffer that starts late is in the first reply, a later one
     down();
 }
 
+static void plugLate(unsigned ms) { plug(1); gPlugged = m_now(); m_pass(ms); look(0); }
+static void newer(void *) { plugLate(0); }
+// undo: dc->fScanned == seen => dc->fScanned >= seen
+CASE(stale, 2, "a scan that was held up does not put an older table over a newer one")
+{
+    up(1); open(); m_spawn(client, (void *)0); m_spawn(newer); m_join(); look(0); down();
+}
+static void aSecondLater(void *) { plugLate(1000); }
+// undo: dc->fScanned = began; => clock_get_uptime(&dc->fScanned);
+// undo: if \(!first\) continue; => if (!first) return;
+CASE(held, 2, "a framebuffer that came a second before a request is in the reply, although another scan was held up meanwhile")
+{
+    up(1); open(); m_spawn(client, (void *)0); m_spawn(aSecondLater); m_join(); down();
+}
+
 static void unplugOnce(void *) { m_pass(1000); m_remove(gFB[1]); look(0); m_pass(999); look(0); }
-// undo: gone = dc->fLast; dc->fLast = dc->fTable; => gone = dc->fTable;
+// undo: gone = dc->fLast\[1\]; dc->fLast\[1\] = dc->fLast\[0\]; dc->fLast\[0\] = dc->fTable; => gone = dc->fTable;
 CASE(reply, 2, "a framebuffer goes away while Apple's code still reads a reply")
 {
     up(2); open(); m_spawn(client); m_spawn(unplugOnce); m_join(); down();
+}
+static void unplugAskTwice(void *) { m_pass(1000); m_remove(gFB[1]); look(0); look(0); }
+static void aSecond(void *) { m_pass(1000); }
+// undo: gone = dc->fLast\[1\]; dc->fLast\[1\] = dc->fLast\[0\]; => gone = dc->fLast[0];
+CASE(kept, 2, "the same when the table is replaced twice at once, because the first scan was held up for a second")
+{
+    up(2); open(); m_spawn(client); m_spawn(unplugAskTwice); m_spawn(aSecond); m_join(); down();
 }
 
 CASE(others, 0, "the framebuffer of another GPU and one behind a hole are left out")
@@ -95,12 +123,12 @@ CASE(bare, 0, "no framebuffer left: the first one is reported, and still held")
 }
 
 // ---- the link query (K5)
-static void unplugTwice(void *) { m_pass(1000); m_remove(gFB[1]); look(0); m_pass(1000); look(0); }
+static void unplugThreeTables(void *) { m_pass(1000); m_remove(gFB[1]); for (int i = 0; i < 3; i++) { look(0); m_pass(1000); } }
 static void askLink(void *) { link(1, 1); }
 // undo: if \(slot\[i\]\) slot\[i\]->(retain|release)\(\); => ;
 CASE(k5, 2, "a framebuffer goes away while a link query reads it")
 {
-    up(2); m_write("_k5", 1); m_spawn(askLink); m_spawn(unplugTwice); m_join(); down();
+    up(2); m_write("_k5", 1); m_spawn(askLink); m_spawn(unplugThreeTables); m_join(); down();
 }
 
 CASE(answers, 0, "the answers, one at a time")
