@@ -242,11 +242,11 @@ static void nvdaAgdcScan(IOService *pci, NVAGDCTable *t, char *map, size_t mapBy
     FBLOG("AGDC: slot table %s (%u framebuffer node(s) seen)", map, seen);
 }
 
-static SInt32 gAgdcBusy = 0;
+static SInt32 gAgdcBusy = 0;   // worker runs that were asked for and are not over
 static void nvdaAgdcWorkBody(void);
 static void nvdaAgdcWork(thread_call_param_t, thread_call_param_t)
 {
-    OSIncrementAtomic(&gAgdcBusy); nvdaAgdcWorkBody(); OSDecrementAtomic(&gAgdcBusy);
+    nvdaAgdcWorkBody(); OSDecrementAtomic(&gAgdcBusy);
 }
 static void nvdaAgdcWorkBody(void)
 {
@@ -279,9 +279,9 @@ static int nvrmfb_agdc_sysctl SYSCTL_HANDLER_ARGS
     if (err || !req->newptr) return err;
     if (v != 0 && v != 1) return EINVAL;
     gAgdcWant = v;
-    if (!gAgdcCall) gAgdcCall = thread_call_allocate(nvdaAgdcWork, nullptr);
-    if (!gAgdcCall) return ENOMEM;
-    thread_call_enter(gAgdcCall); return 0;
+    OSIncrementAtomic(&gAgdcBusy);
+    if (thread_call_enter(gAgdcCall)) OSDecrementAtomic(&gAgdcBusy);   // one is waiting already and will see gAgdcWant
+    return 0;
 }
 SYSCTL_PROC(_debug, OID_AUTO, nvrmfb_agdc, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, NULL, 0, nvrmfb_agdc_sysctl, "I",
             "write 1 = create our AppleGraphicsDeviceControl object, 0 = terminate it; reads the state (1 UP, <0 failed step)");
@@ -333,13 +333,17 @@ bool NVDAGDCLoader::start(IOService *provider)
 {
     { if (nvrm_driver_off()) return false; }
     if (!IOService::start(provider)) return false;
+    // made before anybody can write the switch; ONCE: a write during a run gives another run after it, never one beside it
+    if (!gAgdcCall) gAgdcCall = thread_call_allocate_with_options(nvdaAgdcWork, nullptr, THREAD_CALL_PRIORITY_HIGH, THREAD_CALL_OPTIONS_ONCE);
+    if (!gAgdcCall) return false;
     nvdaAgdcInstallSysctl(); FBLOG("loaded; idle until `sysctl debug.nvrmfb_agdc=1`"); return true;
 }
 void NVDAGDCLoader::stop(IOService *provider)
 {
     nvdaAgdcRemoveSysctl();
     if (gAgdcCall) {
-        thread_call_cancel(gAgdcCall); int spins = 0;
+        if (thread_call_cancel(gAgdcCall)) OSDecrementAtomic(&gAgdcBusy);
+        int spins = 0;
         while (gAgdcBusy && spins++ < 200) IOSleep(10);
         if (gAgdcBusy) FBLOG("stop: the worker is STILL running after 2 s — leaving its thread call allocated rather than freeing it under it");
         else { thread_call_free(gAgdcCall); gAgdcCall = nullptr; }

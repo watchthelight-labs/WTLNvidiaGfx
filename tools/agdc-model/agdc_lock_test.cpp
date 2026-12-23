@@ -135,6 +135,20 @@ CASE(fails, 0, "a start that Apple's class refuses leaves nothing behind, and th
     m_failStart = false; serve(); if (gDC) look(2); down();
 }
 
+static void on(void *) { m_write("_agdc", 1); }
+// undo: THREAD_CALL_OPTIONS_ONCE => 0
+CASE(twice, 2, "the switch is written twice at once")
+{
+    boot(2); m_spawn(on); m_spawn(on); m_join(); m_settle(); int n; m_service("DeviceControl", &n);
+    if (n != 1) m_fault("%d services are on the GPU", n);
+    down();
+}
+// undo: if \(thread_call_cancel\(gAgdcCall\)\) OSDecrementAtomic\(&gAgdcBusy\); => thread_call_cancel(gAgdcCall);
+CASE(out, 2, "the kext is unloaded right after the switch was written")
+{
+    boot(2); m_spawn(on); m_spawn(stopLoader, nullptr, true); m_join(); m_unload();
+}
+
 CASE(again, 0, "off and on again, while a process keeps the old service open")
 {
     up(2); look(2); IOService *was = gDC; was->retain(); int e = m_write("_agdc", 0);
