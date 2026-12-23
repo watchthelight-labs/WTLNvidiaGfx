@@ -81,6 +81,7 @@ static IOReturn nvdaK5Answer(NVDADeviceControl *dc, unsigned int cmd, unsigned l
     IOLockLock(dc->fLock);
     unsigned nh = dc->fTable.n;
     if (nh == 0 || nh > kAgdcMaxFB) { slot[0] = dc->fFB; nh = 1; } else for (unsigned i = 0; i < nh; i++) slot[i] = dc->fTable.fb[i];
+    for (unsigned i = 0; i < nh; i++) if (slot[i]) slot[i]->retain();   // another request can replace the table while we read
     IOLockUnlock(dc->fLock);
     uint32_t t[kAgdcMaxFB][NVK5_TIMING_WORDS]; struct nvk5_head h[kAgdcMaxFB];
     for (unsigned i = 0; i < nh; i++) {
@@ -89,6 +90,7 @@ static IOReturn nvdaK5Answer(NVDADeviceControl *dc, unsigned int cmd, unsigned l
         if (d) { have = true; tBytes = d->getLength(); bzero(t[i], sizeof t[i]); if (tBytes == sizeof t[i]) memcpy(t[i], d->getBytesNoCopy(), sizeof t[i]); }
         OSSafeReleaseNULL(o);
         h[i].t = have ? t[i] : NULL; h[i].tBytes = tBytes;
+        if (slot[i]) slot[i]->release();   // below it is only compared with NULL
     }
     int why = 0; int32_t idx = -1;
     int r = nvk5_answer_heads(cmd, in, inSize, out, outSize ? *outSize : 0, h, nh, &why, &idx);

@@ -91,6 +91,14 @@ CASE(bare, 0, "no framebuffer left: the first one is reported, and still held")
 }
 
 // ---- the link query (K5)
+static void unplugTwice(void *) { m_pass(1000); m_remove(gFB[1]); look(0); m_pass(1000); look(0); }
+static void askLink(void *) { link(1, 1); }
+// undo: if \(slot\[i\]\) slot\[i\]->(retain|release)\(\); => ;
+CASE(k5, 2, "a framebuffer goes away while a link query reads it")
+{
+    up(2); m_write("_k5", 1); m_spawn(askLink); m_spawn(unplugTwice); m_join(); down();
+}
+
 CASE(answers, 0, "the answers, one at a time")
 {
     up(2); look(2); look(2); link(0, kIOReturnUnsupported); m_write("_k5", 1);
