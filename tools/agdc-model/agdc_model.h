@@ -108,5 +108,5 @@ IOService *m_service(const char *clsEnd, int *count = nullptr); // the active se
 IOReturn m_vendor(IOService *dc, unsigned cmd, void *in, void *out, unsigned long bytes, unsigned slowMs = 0);   // as Apple's base class calls it
 int m_write(const char *end, int v); long long m_read(const char *end); const char *m_text(const char *end);   // sysctls, by the end of the name
 bool m_load(); void m_unload();                                 // the kext; unload also looks for everything it left behind
-extern bool m_failStart;
+extern bool m_failStart; extern void (*m_onStart)(IOService *);   // when Apple's start has registered the service: clients can come
 int m_case(const char *what, void (*body)(), int preemptions);  // every interleaving with that many preemptions; 1 when one went wrong

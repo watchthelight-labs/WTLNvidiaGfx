@@ -46,23 +46,31 @@ def run(d, text, *case):
 
 
 cases = (MODEL / "agdc_lock_test.cpp").read_text(encoding="utf8")
-undo = re.findall(r"(?m)^// undo: (.+) => (.*)\nCASE\((\w+)", cases)
-unused = {case for _, _, case in undo}
+COPIES = ("kexts/NVRMAGDC", "kexts/NVRM/agdc")
+undo, above = [], []      # (the only copy it is for, pattern, replacement, case)
+for line in cases.splitlines():
+    m = re.match(r"// undo(?: (\S+))?: (.+) => (.*)", line)
+    if m: above += [m.groups()] * (not m[1] or "kexts/" + m[1] in COPIES)
+    elif line.startswith("CASE("): undo += [(*u, re.match(r"CASE\((\w+)", line)[1]) for u in above]; above = []
+unused = set(undo)
 with tempfile.TemporaryDirectory() as tmp:
-    for copy in ("kexts/NVRMAGDC", "kexts/NVRM/agdc"):
+    for copy in COPIES:
         d = pathlib.Path(tmp) / copy.replace("/", "-"); d.mkdir()
         for h in (ROOT / copy).glob("*.h"): (d / h.name).write_bytes(bare(h.read_text(encoding="utf8")))
         (d / "agdc_model.h").write_bytes((MODEL / "agdc_model.h").read_bytes())
         for src, o in (("agdc_model.cpp", "model.o"), ("agdc_lock_test.cpp", "cases.o")): cxx("-O1", "-I", d, "-c", MODEL / src, "-o", d / o)
         text = (ROOT / copy / "nvrm-agdc.cpp").read_text(encoding="utf8")
         r = run(d, text)
-        for line in r.stdout.splitlines(): check(copy + ": " + line.partition(": ")[2], line.startswith("ok: "))
-        check(copy + ": the cases ran to the end", r.returncode in (0, 1) and r.stdout.count("\n") >= cases.count("\nCASE("))
-        for pattern, other, case in undo:
-            broken, n = re.subn(pattern, lambda _: other, text)
+        for line in r.stdout.splitlines():
+            if line.startswith(" "): print(line)      # a count, asked for with AGDC_RUNS=1
+            else: check(copy + ": " + line.partition(": ")[2], line.startswith("ok: "))
+        check(copy + ": the cases ran to the end", r.returncode in (0, 1) and len(re.findall("(?m)^(ok|FAIL): ", r.stdout)) >= cases.count("\nCASE("))
+        for u in undo:
+            only, pattern, other, case = u
+            broken, n = re.subn(pattern, other, text) if not only or copy == "kexts/" + only else (text, 0)
             if not n: continue      # the older copy has no table
-            unused.discard(case)
+            unused.discard(u)
             r = run(d, broken, case)
             check(f"{copy}: control: {case} fails without its fix", r.returncode == 1 and r.stdout.startswith("FAIL: "))
-check("every control found something to undo", undo and not unused, ", ".join(sorted(unused)))
+check("every control found something to undo", undo and not unused, ", ".join(sorted(u[3] for u in unused)))
 sys.exit(1 if fails else 0)

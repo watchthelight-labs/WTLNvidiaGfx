@@ -213,7 +213,7 @@ struct MCall { thread_call_func_t fn; void *p0; bool once, pending, again; int r
 static MCall *C[8]; static int gCalls;
 thread_call_t thread_call_allocate_with_options(thread_call_func_t fn, void *p0, int, int o) { MCall *c = (MCall *)take(sizeof(MCall), 'c'); c->fn = fn; c->p0 = p0; c->once = o & THREAD_CALL_OPTIONS_ONCE; C[gCalls++] = c; return c; }
 thread_call_t thread_call_allocate(thread_call_func_t fn, void *p0) { return thread_call_allocate_with_options(fn, p0, 0, 0); }
-static void aliveCall(MCall *c) { if (blockOf(c)->dead) m_fault("a thread call is used after it was freed"); }
+static void aliveCall(MCall *c) { if (!c) { printf("FAIL: %s: a thread call that was never made\n", gCase); exit(1); } if (blockOf(c)->dead) m_fault("a thread call is used after it was freed"); }
 bool thread_call_enter(MCall *c) { point(true, C, true); aliveCall(c); bool &f = c->once && c->running ? c->again : c->pending; bool was = f; f = true; return was; }
 bool thread_call_cancel(MCall *c) { point(true, C, true); aliveCall(c); bool was = c->again || c->pending; c->again = c->pending = false; return was; }
 bool thread_call_free(MCall *c) { point(true, C, true); aliveCall(c); if (c->pending || c->again) return false; bury(c); return true; }
@@ -255,7 +255,8 @@ const char *m_text(const char *end) { Oid *x = oid(end); return x ? (const char 
 // ---- Apple's base class, and the machine around the kext
 AppleGraphicsDeviceControl::AppleGraphicsDeviceControl() { cls = "AppleGraphicsDeviceControl"; }
 bool AppleGraphicsDeviceControl::isA(const char *n) const { return !strcmp(n, "AppleGraphicsDeviceControl") || IOService::isA(n); }
-bool m_failStart; bool AppleGraphicsDeviceControl::start(IOService *p) { return IOService::start(p) && !m_failStart; }
+bool m_failStart; void (*m_onStart)(IOService *);
+bool AppleGraphicsDeviceControl::start(IOService *p) { bool ok = IOService::start(p) && !m_failStart; if (m_onStart) m_onStart(this); return ok; }
 void AppleGraphicsDeviceControl::stop(IOService *p) { IOService::stop(p); }
 IOReturn AppleGraphicsDeviceControl::message(UInt32 t, IOService *p, void *a) { return IOService::message(t, p, a); }
 bool AppleGraphicsDeviceControl::terminate(IOOptionBits o) { return IOService::terminate(o); }
@@ -319,7 +320,7 @@ static void body(void *)
 }
 static void run()
 {
-    memset(gHeap, 0, gUsed); gUsed = 0; gBlocks = gServices = gCalls = gOids = gAt = gPoints = 0; gNow = 100000000000ull; *gFault = 0; gUnloaded = gShutdown = m_failStart = gRace = false;
+    memset(gHeap, 0, gUsed); gUsed = 0; gBlocks = gServices = gCalls = gOids = gAt = gPoints = 0; gNow = 100000000000ull; *gFault = 0; gUnloaded = gShutdown = m_failStart = gRace = false; m_onStart = nullptr;
     T[0].fn = body; T[0].busy = true; pass(-1, 0); gRuns++;
     while (gOlds) { Old &o = gOld[--gOlds]; memcpy(o.p, o.b, o.n); }
 }

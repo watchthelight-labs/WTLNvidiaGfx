@@ -3,7 +3,7 @@
 // to be right. "undo" names what the kext has against a fault, as a regular expression and its replacement: with that
 // undone the case below it has to fail. AGDC_TRACE=1 prints the failing sequence, AGDC_DEPTH=3 tries more, AGDC_RUNS=1
 // counts. The same file tests all copies of the kext: XeGfxAGDC in WTLIntelGfx, NVRMAGDC and the older NVRM/agdc, which
-// has no table, in WTLNvidiaGfx.
+// has no table, in WTLNvidiaGfx. An "undo" with the name of a copy is for that one alone.
 // <wtl> fork: nvgfx | author: watchthelight </wtl>
 #include "agdc_model.h"
 
@@ -20,14 +20,18 @@ static const char *const kName[] = { "fb0", "fb1", "fb2", "fb3" };
 static IOService *gRoot, *gPci, *gFB[4], *gLoader, *gDC; static bool gIntel, gTable; static const char *gFBClass;
 
 static IOService *plug(int i) { return gFB[i] = m_nub(kName[i], gFBClass, gPci, i); }
-static void boot(int heads)      // the kext is loaded and idle, the GPU has that many framebuffers
+static void load(int heads)      // the kext is loaded and its loader not started, the GPU has that many framebuffers
 {
     for (IOService *&f : gFB) f = nullptr;
     gRoot = m_nub("IOResources", "IOResources", nullptr, -1); if (!m_load()) m_fault("the kext did not load");
-    gLoader = m_new("AGDCLoader"); gLoader->attach(gRoot); if (!gLoader->start(gRoot)) m_fault("the loader did not start");
-    gIntel = !strcmp(gLoader->cls, "XeGfxAGDCLoader"); gTable = m_text("_fbmap") != nullptr;      // no table: the one-head copy
+    gLoader = m_new("AGDCLoader"); gLoader->attach(gRoot); gIntel = !strcmp(gLoader->cls, "XeGfxAGDCLoader");
     gFBClass = gIntel ? "IONDRVFramebuffer" : "NVRMNVDAFramebuffer";
     gPci = m_nub("the GPU", "IOPCIDevice", gRoot, gIntel ? 0x8086 : 0x10de); for (int i = 0; i < heads; i++) plug(i);
+}
+static void boot(int heads)      // the same with the loader started and idle
+{
+    load(heads); if (!gLoader->start(gRoot)) m_fault("the loader did not start");
+    gTable = m_text("_fbmap") != nullptr;      // no table: the one-head copy
 }
 static void serve()      // the switch is written, the service comes up
 {
@@ -133,6 +137,31 @@ CASE(fails, 0, "a start that Apple's class refuses leaves nothing behind, and th
     boot(2); m_failStart = true; m_write("_agdc", 1); m_settle();
     if (m_read("_agdc") != -5 || m_service("DeviceControl")) m_fault("a refused start reads %lld", m_read("_agdc"));
     m_failStart = false; serve(); if (gDC) look(2); down();
+}
+
+static void onAndWait(void *) { m_write("_agdc", 1); m_settle(); }
+// undo: ( +pci->retain\(\); d->fPci = pci;.*\n)((?:.*\n)*?)( +if \(!d->start\(.*\n) => \2\3\1
+// undo: ( +d->fLock = IOLockAlloc.*\n.*\n)((?:.*\n)*?)( +if \(!d->start\(.*\n) => \2\3\1
+CASE(early, 2, "a client calls as soon as Apple's start has registered the service, before our start is over")
+{
+    boot(2); m_onStart = [](IOService *s) { gDC = s; open(); m_spawn(client, (void *)2); }; m_spawn(onAndWait); m_join(); m_onStart = nullptr;
+    if (m_read("_agdc") != 1) m_fault("the service is not up");
+    down();
+}
+static void earlyLink(void *) { link(gTable, 0); close(); }      // the one-head copy knows index 0 only
+// undo: ( +nvdaAgdcScan\(pci, &d->fTable.*\n)((?:.*\n)*?)( +if \(!d->start\(.*\n) => \2\3\1
+// undo NVRM/agdc: ( +pci->retain\(\); d->fPci = pci;.*\n)((?:.*\n)*?)( +if \(!d->start\(.*\n) => \2\3\1
+CASE(earlylink, 2, "the same with a link query")
+{
+    boot(2); m_write("_k5", 1); m_onStart = [](IOService *s) { gDC = s; open(); m_spawn(earlyLink); }; m_spawn(onAndWait); m_join(); m_onStart = nullptr;
+    if (m_read("_agdc") != 1) m_fault("the service is not up");
+    down();
+}
+static void startLoader(void *) { if (!gLoader->start(gRoot)) m_fault("the loader did not start"); }
+// undo: ( +)(if \(!gAgdcCall\) gAgdcCall = .*\n.*\n +)(nvdaAgdcInstallSysctl\(\);) => \1\3 \2
+CASE(earlywrite, 2, "the switch is written as soon as it exists")
+{
+    load(2); m_spawn(startLoader); m_spawn(onAndWait); m_join(); m_settle(); down();
 }
 
 static void on(void *) { m_write("_agdc", 1); }
