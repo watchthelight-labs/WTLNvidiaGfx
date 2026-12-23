@@ -141,7 +141,8 @@ bool OSNumber::isA(const char *n) const { return !strcmp(n, "OSNumber"); } bool 
 void OSIterator::free() { for (int i = 0; i < n; i++) unlink(set[i]); OSObject::free(); }
 OSObject *OSIterator::getNextObject() { return at < n ? set[at++] : nullptr; }
 const OSSymbol *OSSymbol::withCStringNoCopy(const char *s) { OSSymbol *y = new OSSymbol; y->cls = "OSSymbol"; y->s = s; return y; }
-const OSMetaClass *OSMetaClass::getMetaClassWithName(const OSSymbol *s) { static OSMetaClass m; return s && !strcmp(s->s, "AppleGraphicsDeviceControl") ? &m : nullptr; }
+unsigned m_classSize; unsigned OSMetaClass::getClassSize() const { return m_classSize; }
+const OSMetaClass *OSMetaClass::getMetaClassWithName(const OSSymbol *s) { static OSMetaClass m; return m_classSize && s && !strcmp(s->s, "AppleGraphicsDeviceControl") ? &m : nullptr; }
 const IORegistryPlane *gIODTPlane; IORegistryEntry *IORegistryEntry::fromPath(const char *, const IORegistryPlane *) { return nullptr; } OSObject *IORegistryEntry::copyProperty(const char *) const { return nullptr; }
 
 static IOService *S[64]; static int gServices;      // everything that was ever attached in this run
@@ -320,7 +321,7 @@ static void body(void *)
 }
 static void run()
 {
-    memset(gHeap, 0, gUsed); gUsed = 0; gBlocks = gServices = gCalls = gOids = gAt = gPoints = 0; gNow = 100000000000ull; *gFault = 0; gUnloaded = gShutdown = m_failStart = gRace = false; m_onStart = nullptr;
+    memset(gHeap, 0, gUsed); gUsed = 0; gBlocks = gServices = gCalls = gOids = gAt = gPoints = 0; gNow = 100000000000ull; *gFault = 0; gUnloaded = gShutdown = m_failStart = gRace = false; m_onStart = nullptr; m_classSize = sizeof(AppleGraphicsDeviceControl);
     T[0].fn = body; T[0].busy = true; pass(-1, 0); gRuns++;
     while (gOlds) { Old &o = gOld[--gOlds]; memcpy(o.p, o.b, o.n); }
 }

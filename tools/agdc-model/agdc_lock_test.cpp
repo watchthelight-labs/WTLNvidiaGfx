@@ -167,6 +167,17 @@ CASE(fails, 0, "a start that Apple's class refuses leaves nothing behind, and th
     m_failStart = false; serve(); if (gDC) look(2); down();
 }
 
+// undo: agdcBaseSizeOk\(agdcBaseSizeInKernel\(\), sizeof\(AppleGraphicsDeviceControl\)\) => true
+CASE(size, 0, "nothing starts when this macOS has Apple's class in another size, or not at all")
+{
+    boot(2);
+    for (int unknown = 0; unknown < 2; unknown++) {
+        m_classSize = unknown ? 0 : m_classSize + 8; m_write("_agdc", 1); m_settle();
+        if (m_read("_agdc") != -6 || m_service("DeviceControl")) m_fault("with a class of %u bytes the switch reads %lld", m_classSize, m_read("_agdc"));
+    }
+    down();
+}
+
 static void onAndWait(void *) { m_write("_agdc", 1); m_settle(); }
 // undo: ( +pci->retain\(\); d->fPci = pci;.*\n)((?:.*\n)*?)( +if \(!d->start\(.*\n) => \2\3\1
 // undo: ( +d->fLock = IOLockAlloc.*\n.*\n)((?:.*\n)*?)( +if \(!d->start\(.*\n) => \2\3\1

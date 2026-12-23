@@ -45,7 +45,7 @@ public:
     unsigned getLength() const { return n; } const void *getBytesNoCopy() const { return b; }
 };
 class OSSymbol : public OSObject { public: const char *s = nullptr; static const OSSymbol *withCStringNoCopy(const char *s); };
-class OSMetaClass { public: static const OSMetaClass *getMetaClassWithName(const OSSymbol *); unsigned getClassSize() const { return 0x110; } };
+class OSMetaClass { public: static const OSMetaClass *getMetaClassWithName(const OSSymbol *); unsigned getClassSize() const; };
 class OSIterator : public OSObject { public: OSObject *set[8] = {}; int n = 0, at = 0; OSIterator(); void free() override; OSObject *getNextObject(); };
 class IOUserClient; class IORegistryPlane; extern const IORegistryPlane *gIODTPlane;
 class IORegistryEntry : public OSObject { public: static IORegistryEntry *fromPath(const char *, const IORegistryPlane *); OSObject *copyProperty(const char *) const; };
@@ -109,5 +109,6 @@ IOReturn m_vendor(IOService *dc, unsigned cmd, void *in, void *out, unsigned lon
 int m_write(const char *end, int v); long long m_read(const char *end); const char *m_text(const char *end);   // sysctls, by the end of the name
 bool m_load(); void m_unload();                                 // the kext; unload also looks for everything it left behind
 uint64_t m_now();                                               // the time, for the case only: no switch point
+extern unsigned m_classSize;                                    // what this macOS says Apple's class has; 0: it does not know it
 extern bool m_failStart; extern void (*m_onStart)(IOService *);   // when Apple's start has registered the service: clients can come
 int m_case(const char *what, void (*body)(), int preemptions);  // every interleaving with that many preemptions; 1 when one went wrong
