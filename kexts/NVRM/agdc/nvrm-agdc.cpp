@@ -48,12 +48,14 @@ static int    gAgdcLogged = 0;
 class NVDADeviceControl : public AppleGraphicsDeviceControl {
     OSDeclareDefaultStructors(NVDADeviceControl)
 public:
-    IOService *fPci; IOService *fFB;
+    IOService *fPci; IOService *fFB;   // held until free(), as a call can outlive terminate()
+    virtual void free(void) APPLE_KEXT_OVERRIDE;
     using AppleGraphicsDeviceControl::vendor_doDeviceAttribute;
     virtual IOReturn vendor_doDeviceAttribute(unsigned int cmd, unsigned long *in, unsigned long inSize,
                                               unsigned long *out, unsigned long *outSize, IOExternalMethodArguments *args) APPLE_KEXT_OVERRIDE;
 };
 OSDefineMetaClassAndStructors(NVDADeviceControl, AppleGraphicsDeviceControl)
+void NVDADeviceControl::free(void) { OSSafeReleaseNULL(fFB); OSSafeReleaseNULL(fPci); AppleGraphicsDeviceControl::free(); }
 
 static IOReturn nvdaK5Answer(IOService *fb, unsigned int cmd, unsigned long *in, unsigned long inSize, unsigned long *out, unsigned long *outSize)
 {
@@ -113,28 +115,47 @@ static void nvdaAgdcTargets(IOService **pci, IOService **fb)
     gAgdcFBRef = f; *fb = f; *pci = p;
 }
 
-static SInt32 gAgdcBusy = 0;
+static SInt32 gAgdcBusy = 0;   // worker runs that were asked for and are not over
 static void nvdaAgdcWorkBody(void);
+// AppleGraphicsDeviceControl_re.h declares the base class with the size it has in one macOS build (0x110). Our class
+// adds fields behind it, so on a build where the real class is another size they would overlay its members: derive
+// from it only when the size the OS registered for the class is the one the header assumes.
+static bool agdcBaseSizeOk(unsigned long have, unsigned long ours) { return have && have == ours; }
+static unsigned long agdcBaseSizeInKernel(void)
+{
+    const OSSymbol *n = OSSymbol::withCStringNoCopy("AppleGraphicsDeviceControl");
+    const OSMetaClass *mc = n ? OSMetaClass::getMetaClassWithName(n) : nullptr;
+    unsigned long sz = mc ? mc->getClassSize() : 0;
+    if (n) n->release();
+    return sz;
+}
 static void nvdaAgdcWork(thread_call_param_t, thread_call_param_t)
 {
-    OSIncrementAtomic(&gAgdcBusy); nvdaAgdcWorkBody(); OSDecrementAtomic(&gAgdcBusy);
+    nvdaAgdcWorkBody(); OSDecrementAtomic(&gAgdcBusy);
 }
 static void nvdaAgdcWorkBody(void)
 {
     if (gAgdcWant == 1 && !gAgdc) {
         IOService *pci = nullptr, *fb = nullptr; nvdaAgdcTargets(&pci, &fb);
         if (!pci || !fb) { gAgdcState = -1; FBLOG("AGDC: no PCI device or no framebuffer yet (pci %p fb %p)", pci, fb); return; }
+        if (!agdcBaseSizeOk(agdcBaseSizeInKernel(), sizeof(AppleGraphicsDeviceControl))) {
+            gAgdcState = -6;
+            FBLOG("AGDC: the OS's AppleGraphicsDeviceControl is %lu bytes, this build assumes %lu: not starting", agdcBaseSizeInKernel(), (unsigned long)sizeof(AppleGraphicsDeviceControl));
+            nvdaAgdcDropFB(); return;
+        }
         NVDADeviceControl *d = OSTypeAlloc(NVDADeviceControl);
         if (!d) { gAgdcState = -2; FBLOG("AGDC: alloc failed"); nvdaAgdcDropFB(); return; }
         if (!d->init(nullptr)) { gAgdcState = -3; FBLOG("AGDC: init failed"); d->release(); nvdaAgdcDropFB(); return; }
-        d->fPci = pci; d->fFB = fb;
-        if (!d->attach(pci)) { gAgdcState = -4; FBLOG("AGDC: attach(%s) failed", pci->getName()); d->release(); nvdaAgdcDropFB(); return; }
-        if (!d->start(pci)) { gAgdcState = -5; FBLOG("AGDC: AppleGraphicsDeviceControl::start failed (vendor calls so far %lld)", gAgdcCmds); d->detach(pci); d->release(); nvdaAgdcDropFB(); return; }
+        // terminate() gives up on a running call after 15 s and does not wait at all on IOKit's terminate thread (a kext unload),
+        // so both belong to the service from here on: d->release() lets go of them
+        pci->retain(); d->fPci = pci; d->fFB = fb; gAgdcFBRef = nullptr;
+        if (!d->attach(pci)) { gAgdcState = -4; FBLOG("AGDC: attach(%s) failed", pci->getName()); d->release(); return; }
+        if (!d->start(pci)) { gAgdcState = -5; FBLOG("AGDC: AppleGraphicsDeviceControl::start failed (vendor calls so far %lld)", gAgdcCmds); d->detach(pci); d->release(); return; }
         gAgdc = d; gAgdcState = 1;
         FBLOG("AGDC: UP on %s — vendor calls %lld, refused %lld (last %#x)", pci->getName(), gAgdcCmds, gAgdcUnsupported, gAgdcLastRefused);
     } else if (gAgdcWant == 0 && gAgdc) {
         NVDADeviceControl *d = gAgdc; gAgdc = nullptr;
-        bool ok = d->terminate(kIOServiceRequired | kIOServiceSynchronous); d->release(); nvdaAgdcDropFB(); gAgdcState = 2;
+        bool ok = d->terminate(kIOServiceRequired | kIOServiceSynchronous); d->release(); gAgdcState = 2;
         FBLOG("AGDC: terminate -> %d (a reboot is the certain way back; this is the polite one)", ok);
     }
 }
@@ -144,9 +165,9 @@ static int nvrmfb_agdc_sysctl SYSCTL_HANDLER_ARGS
     if (err || !req->newptr) return err;
     if (v != 0 && v != 1) return EINVAL;
     gAgdcWant = v;
-    if (!gAgdcCall) gAgdcCall = thread_call_allocate(nvdaAgdcWork, nullptr);
-    if (!gAgdcCall) return ENOMEM;
-    thread_call_enter(gAgdcCall); return 0;
+    OSIncrementAtomic(&gAgdcBusy);
+    if (thread_call_enter(gAgdcCall)) OSDecrementAtomic(&gAgdcBusy);   // one is waiting already and will see gAgdcWant
+    return 0;
 }
 SYSCTL_PROC(_debug, OID_AUTO, nvrmfb_agdc, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, nvrmfb_agdc_sysctl, "I",
             "write 1 = create our AppleGraphicsDeviceControl object, 0 = terminate it; reads the state (1 UP, <0 failed step)");
@@ -182,13 +203,17 @@ OSDefineMetaClassAndStructors(NVDAGDCLoader, IOService)
 bool NVDAGDCLoader::start(IOService *provider)
 {
     if (!IOService::start(provider)) return false;
+    // made before anybody can write the switch; ONCE: a write during a run gives another run after it, never one beside it
+    if (!gAgdcCall) gAgdcCall = thread_call_allocate_with_options(nvdaAgdcWork, nullptr, THREAD_CALL_PRIORITY_HIGH, THREAD_CALL_OPTIONS_ONCE);
+    if (!gAgdcCall) return false;
     nvdaAgdcInstallSysctl(); FBLOG("loaded; idle until `sysctl debug.nvrmfb_agdc=1`"); return true;
 }
 void NVDAGDCLoader::stop(IOService *provider)
 {
     nvdaAgdcRemoveSysctl();
     if (gAgdcCall) {
-        thread_call_cancel(gAgdcCall); int spins = 0;
+        if (thread_call_cancel(gAgdcCall)) OSDecrementAtomic(&gAgdcBusy);
+        int spins = 0;
         while (gAgdcBusy && spins++ < 200) IOSleep(10);
         if (gAgdcBusy) FBLOG("stop: the worker is STILL running after 2 s — leaving its thread call allocated rather than freeing it under it");
         else { thread_call_free(gAgdcCall); gAgdcCall = nullptr; }

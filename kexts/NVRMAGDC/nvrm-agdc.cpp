@@ -50,8 +50,7 @@ static int    gAgdcLogged = 0;
 static SInt64 gAgdcRescans = 0;
 
 enum { kAgdcMaxFB = 4 };
-static IOService *gAgdcFB[kAgdcMaxFB];
-static unsigned  gAgdcNFB = 0;
+struct NVAGDCTable { IOService *fb[kAgdcMaxFB]; unsigned n; };   // framebuffers by IOFBDependentIndex, one reference each
 enum { kAgdcFBMapBytes = 3 + kAgdcMaxFB * 25 + 52 + 1 };
 static_assert(kAgdcMaxFB >= 1 && kAgdcMaxFB <= 8, "IOPresentment's map holds 8 (kext 0x31b3), and kAgdcFBMapBytes assumes one digit for n and each slot index");
 static char   gAgdcFBMap[kAgdcFBMapBytes] = "never scanned";
@@ -62,17 +61,29 @@ static int    gAgdcK5LastRefusedIdx = -1;
 class NVDADeviceControl : public AppleGraphicsDeviceControl {
     OSDeclareDefaultStructors(NVDADeviceControl)
 public:
-    IOService *fPci; IOService *fFB;
+    IOService *fPci; IOService *fFB;   // held until free(), as a call can outlive terminate()
+    // The slot table every reply is read from. Several clients can ask at once, so it is read and replaced only under fLock.
+    // It belongs to the service: a call that still runs while the service is taken down finds it whole, free() comes later.
+    IOLock *fLock; NVAGDCTable fTable; uint64_t fScanned;   // fScanned: when the scan behind the table began, 0 = no request made it
+    // Apple's class turns the pointers of a 0x980 reply into registry ids only after our function has returned. So a table that
+    // was replaced keeps its references until two more have been replaced. That takes a second or longer: a request scans only
+    // when it finds a table that was begun a second ago, and puts its own in place only if that one is still there.
+    NVAGDCTable fLast[2];
+    virtual void free(void) APPLE_KEXT_OVERRIDE;
     using AppleGraphicsDeviceControl::vendor_doDeviceAttribute;
     virtual IOReturn vendor_doDeviceAttribute(unsigned int cmd, unsigned long *in, unsigned long inSize,
                                               unsigned long *out, unsigned long *outSize, IOExternalMethodArguments *args) APPLE_KEXT_OVERRIDE;
 };
 OSDefineMetaClassAndStructors(NVDADeviceControl, AppleGraphicsDeviceControl)
 
-static IOReturn nvdaK5Answer(IOService *fb, unsigned int cmd, unsigned long *in, unsigned long inSize, unsigned long *out, unsigned long *outSize)
+static IOReturn nvdaK5Answer(NVDADeviceControl *dc, unsigned int cmd, unsigned long *in, unsigned long inSize, unsigned long *out, unsigned long *outSize)
 {
-    IOService *slot[kAgdcMaxFB]; unsigned nh = gAgdcNFB;
-    if (nh == 0 || nh > kAgdcMaxFB) { slot[0] = fb; nh = 1; } else for (unsigned i = 0; i < nh; i++) slot[i] = gAgdcFB[i];
+    IOService *slot[kAgdcMaxFB];
+    IOLockLock(dc->fLock);
+    unsigned nh = dc->fTable.n;
+    if (nh == 0 || nh > kAgdcMaxFB) { slot[0] = dc->fFB; nh = 1; } else for (unsigned i = 0; i < nh; i++) slot[i] = dc->fTable.fb[i];
+    for (unsigned i = 0; i < nh; i++) if (slot[i]) slot[i]->retain();   // another request can replace the table while we read
+    IOLockUnlock(dc->fLock);
     uint32_t t[kAgdcMaxFB][NVK5_TIMING_WORDS]; struct nvk5_head h[kAgdcMaxFB];
     for (unsigned i = 0; i < nh; i++) {
         unsigned long tBytes = 0; bool have = false;
@@ -80,6 +91,7 @@ static IOReturn nvdaK5Answer(IOService *fb, unsigned int cmd, unsigned long *in,
         if (d) { have = true; tBytes = d->getLength(); bzero(t[i], sizeof t[i]); if (tBytes == sizeof t[i]) memcpy(t[i], d->getBytesNoCopy(), sizeof t[i]); }
         OSSafeReleaseNULL(o);
         h[i].t = have ? t[i] : NULL; h[i].tBytes = tBytes;
+        if (slot[i]) slot[i]->release();   // below it is only compared with NULL
     }
     int why = 0; int32_t idx = -1;
     int r = nvk5_answer_heads(cmd, in, inSize, out, outSize ? *outSize : 0, h, nh, &why, &idx);
@@ -94,27 +106,47 @@ static IOReturn nvdaK5Answer(IOService *fb, unsigned int cmd, unsigned long *in,
     return r == NVK5_R_BADARG ? kIOReturnBadArgument : kIOReturnNotFound;
 }
 
-static void nvdaAgdcScan(IOService *pci);
+static void nvdaAgdcScan(IOService *pci, NVAGDCTable *t, char *map, size_t mapBytes);
+static void nvdaAgdcRelease(NVAGDCTable *t) { for (unsigned i = 0; i < kAgdcMaxFB; i++) OSSafeReleaseNULL(t->fb[i]); t->n = 0; }
 // WindowServer reads AGDC command 0x980 when it (re)starts and builds one display pipe per entry in the reply. The
 // slot table used to be scanned only once, when AGDC came up, so a framebuffer that started later -- a monitor
 // plugged in after boot -- was never in the answer: WindowServer then built a single display pipe, the second
 // display's composited frames had no pipe to go to, and the panel showed only its cursor while `screencapture -D 2`
-// showed a full desktop (iop_ok_h0 grew, iop_ok_h1 stayed 0). Re-scan before answering, at most once a second and
-// logging only when the count changes, so the reply is never stale. This runs in the vendor-call context, which
-// holds no registry lock, and nvdaAgdcScan only matches services and reads their properties.
-static void nvdaAgdcRescanForReply(IOService *pci)
+// showed a full desktop (iop_ok_h0 grew, iop_ok_h1 stayed 0). Re-scan before answering unless the table is less than a
+// second old, logging only when the count changes: a framebuffer that was there a second before the request is in the
+// reply. This runs in the vendor-call context, which holds no registry lock, and nvdaAgdcScan only matches services and
+// reads their properties.
+// The scan fills a table of its own and holds no lock, because matching takes IOKit's. The table is as old as the start of
+// its scan, however long the request was held up since. When two requests scan at once, the first to finish puts its table
+// in place; the other one drops its own and looks again. Two turns are enough: a table that gets in place during the
+// second one was begun after this request.
+static bool nvdaAgdcRescanDue(NVDADeviceControl *dc, uint64_t *now)   // with fLock held
 {
-    if (!pci) return;
-    static uint64_t last = 0;
-    uint64_t now = 0; clock_get_uptime(&now);
-    uint64_t per = 0; nanoseconds_to_absolutetime(1000000000ull, &per);
-    if (last && now - last < per) return;
-    last = now;
-    const unsigned before = gAgdcNFB;
-    nvdaAgdcScan(pci);
-    OSAddAtomic64(1, &gAgdcRescans);
-    if (gAgdcNFB != before)
-        FBLOG("AGDC: 0x980 rescan -> %u framebuffer slot(s) (was %u)", gAgdcNFB, before);
+    uint64_t per = 0; nanoseconds_to_absolutetime(1000000000ull, &per); clock_get_uptime(now);
+    return !dc->fScanned || *now - dc->fScanned >= per;
+}
+static void nvdaAgdcRescanForReply(NVDADeviceControl *dc)
+{
+    for (int turn = 0; turn < 2; turn++) {
+        uint64_t began = 0;
+        IOLockLock(dc->fLock); const bool due = nvdaAgdcRescanDue(dc, &began); const uint64_t seen = dc->fScanned; IOLockUnlock(dc->fLock);
+        if (!due) return;
+        NVAGDCTable t; char map[kAgdcFBMapBytes]; nvdaAgdcScan(dc->fPci, &t, map, sizeof map);
+        const unsigned n = t.n;
+        IOLockLock(dc->fLock);
+        const unsigned before = dc->fTable.n; const bool first = dc->fScanned == seen;
+        if (first) {
+            NVAGDCTable gone = dc->fLast[1]; dc->fLast[1] = dc->fLast[0]; dc->fLast[0] = dc->fTable; dc->fTable = t; t = gone;
+            dc->fScanned = began; strlcpy(gAgdcFBMap, map, sizeof gAgdcFBMap);
+        }
+        IOLockUnlock(dc->fLock);
+        nvdaAgdcRelease(&t);   // the oldest table, or our own if another request was faster
+        if (!first) continue;
+        OSAddAtomic64(1, &gAgdcRescans);
+        if (n != before)
+            FBLOG("AGDC: 0x980 rescan -> %u framebuffer slot(s) (was %u)", n, before);
+        return;
+    }
 }
 
 IOReturn NVDADeviceControl::vendor_doDeviceAttribute(unsigned int cmd, unsigned long *in, unsigned long inSize,
@@ -129,23 +161,25 @@ IOReturn NVDADeviceControl::vendor_doDeviceAttribute(unsigned int cmd, unsigned 
     }
     if (cmd == 0x980) {
         if (!out || !outSize || *outSize != sizeof(NVAGDCGPUCapability)) return kIOReturnBadArgument;
-        nvdaAgdcRescanForReply(fPci);   // a framebuffer that started after boot has to be in this reply
+        nvdaAgdcRescanForReply(this);   // a framebuffer that started after boot has to be in this reply
         NVAGDCGPUCapability *c = (NVAGDCGPUCapability *)out; bzero(c, sizeof *c);
-        unsigned n = gAgdcNFB;
+        IOLockLock(fLock);
+        unsigned n = fTable.n;
         if (n == 0 || n > kAgdcMaxFB) {
             c->portMask = 1ull << 1;
             c->countA = c->countB = c->countC = c->countD = 1;
             c->maxFramebuffers = 1; c->pciDevice = fPci; c->framebuffer[0] = fFB;
         } else {
-            for (unsigned i = 0; i < n; i++) { c->framebuffer[i] = gAgdcFB[i]; c->portMask |= 1ull << (1 + i); }
+            for (unsigned i = 0; i < n; i++) { c->framebuffer[i] = fTable.fb[i]; c->portMask |= 1ull << (1 + i); }
             c->countA = c->countB = c->countC = c->countD = n;
             c->maxFramebuffers = n; c->pciDevice = fPci;
         }
+        IOLockUnlock(fLock);
         gAgdcMaxFBOut = (int)c->maxFramebuffers;
         return kIOReturnSuccess;
     }
     if (gAgdcK5 && (cmd == NVK5_CMD_LINKCONFIG || cmd == NVK5_CMD_FBCAPEX)) {
-        IOReturn k5 = nvdaK5Answer(fFB, cmd, in, inSize, out, outSize);
+        IOReturn k5 = nvdaK5Answer(this, cmd, in, inSize, out, outSize);
         if (k5 != kIOReturnUnsupported) return k5;
     }
     OSAddAtomic64(1, &gAgdcUnsupported); gAgdcLastRefused = (int)cmd;
@@ -155,14 +189,15 @@ IOReturn NVDADeviceControl::vendor_doDeviceAttribute(unsigned int cmd, unsigned 
 
 static int gAgdcState = 0; static NVDADeviceControl *gAgdc = nullptr; static thread_call_t gAgdcCall = nullptr; static int gAgdcWant = 0;
 static IOService *gAgdcFBRef = nullptr;
-static void nvdaAgdcDropTable(void)
+void NVDADeviceControl::free(void)
 {
-    unsigned n = gAgdcNFB; gAgdcNFB = 0;
-    __asm__ __volatile__("" ::: "memory");
-    for (unsigned i = 0; i < kAgdcMaxFB; i++) { IOService *f = gAgdcFB[i]; gAgdcFB[i] = nullptr; if (f) f->release(); }
-    if (n) snprintf(gAgdcFBMap, sizeof gAgdcFBMap, "released (the last table had %u slot(s))", n);
+    nvdaAgdcRelease(&fTable);
+    for (NVAGDCTable &t : fLast) nvdaAgdcRelease(&t);
+    if (fLock) IOLockFree(fLock);
+    OSSafeReleaseNULL(fFB); OSSafeReleaseNULL(fPci);
+    AppleGraphicsDeviceControl::free();
 }
-static void nvdaAgdcDropFB(void) { if (gAgdcFBRef) { gAgdcFBRef->release(); gAgdcFBRef = nullptr; } nvdaAgdcDropTable(); }
+static void nvdaAgdcDropFB(void) { if (gAgdcFBRef) { gAgdcFBRef->release(); gAgdcFBRef = nullptr; } }
 static void nvdaAgdcTargets(IOService **pci, IOService **fb)
 {
     *pci = nullptr; *fb = nullptr;
@@ -176,13 +211,13 @@ static void nvdaAgdcTargets(IOService **pci, IOService **fb)
 
 static int gAgdcScanLogged = 0;
 #define SCANLOG(fmt, ...) do { if (gAgdcScanLogged < 8) { gAgdcScanLogged++; FBLOG("AGDC scan: " fmt " [%d/8]", ##__VA_ARGS__, gAgdcScanLogged); } } while (0)
-static void nvdaAgdcScan(IOService *pci)
+static void nvdaAgdcScan(IOService *pci, NVAGDCTable *t, char *map, size_t mapBytes)
 {
-    nvdaAgdcDropTable(); gAgdcScanLogged = 0;
-    IOService *tab[kAgdcMaxFB] = {}; unsigned seen = 0, noidx = 0, range = 0, dup = 0, other = 0, hole = 0;
+    bzero(t, sizeof *t); gAgdcScanLogged = 0;
+    IOService **tab = t->fb; unsigned seen = 0, noidx = 0, range = 0, dup = 0, other = 0, hole = 0;
     OSDictionary *m = IOService::serviceMatching("NVRMNVDAFramebuffer");
     OSIterator *it = m ? IOService::getMatchingServices(m) : nullptr; OSSafeReleaseNULL(m);
-    if (!it) { snprintf(gAgdcFBMap, sizeof gAgdcFBMap, "n=0 (no iterator: the earlier one-head reply)"); FBLOG("AGDC: slot table %s", gAgdcFBMap); return; }
+    if (!it) { snprintf(map, mapBytes, "n=0 (no iterator: the earlier one-head reply)"); FBLOG("AGDC: slot table %s", map); return; }
     OSObject *o;
     while (seen < 16 && (o = it->getNextObject())) {
         seen++;
@@ -204,39 +239,63 @@ static void nvdaAgdcScan(IOService *pci)
         hole++; SCANLOG("slot %u (id %#llx) sits beyond a hole at slot %u: left out", i, (unsigned long long)tab[i]->getRegistryEntryID(), n);
         tab[i]->release(); tab[i] = nullptr;
     }
-    for (unsigned i = 0; i < n; i++) gAgdcFB[i] = tab[i];
-    gAgdcNFB = n;
-    int w = snprintf(gAgdcFBMap, sizeof gAgdcFBMap, "n=%u", n);
-    for (unsigned i = 0; i < n && w > 0 && (unsigned)w < sizeof gAgdcFBMap; i++)
-        w += snprintf(gAgdcFBMap + w, sizeof gAgdcFBMap - (size_t)w, " [%u]id %#llx", i, (unsigned long long)gAgdcFB[i]->getRegistryEntryID());
-    if (w > 0 && (unsigned)w < sizeof gAgdcFBMap && (noidx | range | dup | other | hole))
-        snprintf(gAgdcFBMap + w, sizeof gAgdcFBMap - (size_t)w, " (left out: noidx %u range %u dup %u gpu %u hole %u)", noidx, range, dup, other, hole);
-    FBLOG("AGDC: slot table %s (%u framebuffer node(s) seen)", gAgdcFBMap, seen);
+    t->n = n;
+    int w = snprintf(map, mapBytes, "n=%u", n);
+    for (unsigned i = 0; i < n && w > 0 && (unsigned)w < mapBytes; i++)
+        w += snprintf(map + w, mapBytes - (size_t)w, " [%u]id %#llx", i, (unsigned long long)tab[i]->getRegistryEntryID());
+    if (w > 0 && (unsigned)w < mapBytes && (noidx | range | dup | other | hole))
+        snprintf(map + w, mapBytes - (size_t)w, " (left out: noidx %u range %u dup %u gpu %u hole %u)", noidx, range, dup, other, hole);
+    FBLOG("AGDC: slot table %s (%u framebuffer node(s) seen)", map, seen);
 }
 
-static SInt32 gAgdcBusy = 0;
+static SInt32 gAgdcBusy = 0;   // worker runs that were asked for and are not over
 static void nvdaAgdcWorkBody(void);
+// AppleGraphicsDeviceControl_re.h declares the base class with the size it has in one macOS build (0x110). Our class
+// adds fields behind it, so on a build where the real class is another size they would overlay its members: derive
+// from it only when the size the OS registered for the class is the one the header assumes.
+static bool agdcBaseSizeOk(unsigned long have, unsigned long ours) { return have && have == ours; }
+static unsigned long agdcBaseSizeInKernel(void)
+{
+    const OSSymbol *n = OSSymbol::withCStringNoCopy("AppleGraphicsDeviceControl");
+    const OSMetaClass *mc = n ? OSMetaClass::getMetaClassWithName(n) : nullptr;
+    unsigned long sz = mc ? mc->getClassSize() : 0;
+    if (n) n->release();
+    return sz;
+}
 static void nvdaAgdcWork(thread_call_param_t, thread_call_param_t)
 {
-    OSIncrementAtomic(&gAgdcBusy); nvdaAgdcWorkBody(); OSDecrementAtomic(&gAgdcBusy);
+    nvdaAgdcWorkBody(); OSDecrementAtomic(&gAgdcBusy);
 }
 static void nvdaAgdcWorkBody(void)
 {
     if (gAgdcWant == 1 && !gAgdc) {
         IOService *pci = nullptr, *fb = nullptr; nvdaAgdcTargets(&pci, &fb);
         if (!pci || !fb) { gAgdcState = -1; FBLOG("AGDC: no PCI device or no framebuffer yet (pci %p fb %p)", pci, fb); return; }
-        nvdaAgdcScan(pci);
+        if (!agdcBaseSizeOk(agdcBaseSizeInKernel(), sizeof(AppleGraphicsDeviceControl))) {
+            gAgdcState = -6;
+            FBLOG("AGDC: the OS's AppleGraphicsDeviceControl is %lu bytes, this build assumes %lu: not starting", agdcBaseSizeInKernel(), (unsigned long)sizeof(AppleGraphicsDeviceControl));
+            nvdaAgdcDropFB(); return;
+        }
         NVDADeviceControl *d = OSTypeAlloc(NVDADeviceControl);
         if (!d) { gAgdcState = -2; FBLOG("AGDC: alloc failed"); nvdaAgdcDropFB(); return; }
         if (!d->init(nullptr)) { gAgdcState = -3; FBLOG("AGDC: init failed"); d->release(); nvdaAgdcDropFB(); return; }
-        d->fPci = pci; d->fFB = fb;
-        if (!d->attach(pci)) { gAgdcState = -4; FBLOG("AGDC: attach(%s) failed", pci->getName()); d->release(); nvdaAgdcDropFB(); return; }
-        if (!d->start(pci)) { gAgdcState = -5; FBLOG("AGDC: AppleGraphicsDeviceControl::start failed (vendor calls so far %lld)", gAgdcCmds); d->detach(pci); d->release(); nvdaAgdcDropFB(); return; }
+        // terminate() gives up on a running call after 15 s and does not wait at all on IOKit's terminate thread (a kext unload),
+        // so both belong to the service from here on: d->release() lets go of them
+        pci->retain(); d->fPci = pci; d->fFB = fb; gAgdcFBRef = nullptr;
+        // lock and table are there before the first call can come in
+        d->fLock = IOLockAlloc();
+        if (!d->fLock) { gAgdcState = -2; FBLOG("AGDC: no lock"); d->release(); return; }
+        nvdaAgdcScan(pci, &d->fTable, gAgdcFBMap, sizeof gAgdcFBMap); const unsigned n = d->fTable.n;
+        if (!d->attach(pci)) { gAgdcState = -4; FBLOG("AGDC: attach(%s) failed", pci->getName()); d->release(); return; }
+        if (!d->start(pci)) { gAgdcState = -5; FBLOG("AGDC: AppleGraphicsDeviceControl::start failed (vendor calls so far %lld)", gAgdcCmds); d->detach(pci); d->release(); return; }
         gAgdc = d; gAgdcState = 1;
-        FBLOG("AGDC: UP on %s — %u framebuffer slot(s), maxFramebuffers %d; vendor calls %lld, refused %lld (last %#x)", pci->getName(), gAgdcNFB, gAgdcMaxFBOut, gAgdcCmds, gAgdcUnsupported, gAgdcLastRefused);
+        FBLOG("AGDC: UP on %s — %u framebuffer slot(s), maxFramebuffers %d; vendor calls %lld, refused %lld (last %#x)", pci->getName(), n, gAgdcMaxFBOut, gAgdcCmds, gAgdcUnsupported, gAgdcLastRefused);
     } else if (gAgdcWant == 0 && gAgdc) {
         NVDADeviceControl *d = gAgdc; gAgdc = nullptr;
-        bool ok = d->terminate(kIOServiceRequired | kIOServiceSynchronous); d->release(); nvdaAgdcDropFB(); gAgdcState = 2;
+        bool ok = d->terminate(kIOServiceRequired | kIOServiceSynchronous);
+        // here and not in free(): a client can hold the old service until the next one is up, and its table is in the text by then
+        IOLockLock(d->fLock); snprintf(gAgdcFBMap, sizeof gAgdcFBMap, "released (the last table had %u slot(s))", d->fTable.n); IOLockUnlock(d->fLock);
+        d->release(); gAgdcState = 2;
         FBLOG("AGDC: terminate -> %d (a reboot is the certain way back; this is the polite one)", ok);
     }
 }
@@ -246,9 +305,9 @@ static int nvrmfb_agdc_sysctl SYSCTL_HANDLER_ARGS
     if (err || !req->newptr) return err;
     if (v != 0 && v != 1) return EINVAL;
     gAgdcWant = v;
-    if (!gAgdcCall) gAgdcCall = thread_call_allocate(nvdaAgdcWork, nullptr);
-    if (!gAgdcCall) return ENOMEM;
-    thread_call_enter(gAgdcCall); return 0;
+    OSIncrementAtomic(&gAgdcBusy);
+    if (thread_call_enter(gAgdcCall)) OSDecrementAtomic(&gAgdcBusy);   // one is waiting already and will see gAgdcWant
+    return 0;
 }
 SYSCTL_PROC(_debug, OID_AUTO, nvrmfb_agdc, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, NULL, 0, nvrmfb_agdc_sysctl, "I",
             "write 1 = create our AppleGraphicsDeviceControl object, 0 = terminate it; reads the state (1 UP, <0 failed step)");
@@ -300,13 +359,17 @@ bool NVDAGDCLoader::start(IOService *provider)
 {
     { if (nvrm_driver_off()) return false; }
     if (!IOService::start(provider)) return false;
+    // made before anybody can write the switch; ONCE: a write during a run gives another run after it, never one beside it
+    if (!gAgdcCall) gAgdcCall = thread_call_allocate_with_options(nvdaAgdcWork, nullptr, THREAD_CALL_PRIORITY_HIGH, THREAD_CALL_OPTIONS_ONCE);
+    if (!gAgdcCall) return false;
     nvdaAgdcInstallSysctl(); FBLOG("loaded; idle until `sysctl debug.nvrmfb_agdc=1`"); return true;
 }
 void NVDAGDCLoader::stop(IOService *provider)
 {
     nvdaAgdcRemoveSysctl();
     if (gAgdcCall) {
-        thread_call_cancel(gAgdcCall); int spins = 0;
+        if (thread_call_cancel(gAgdcCall)) OSDecrementAtomic(&gAgdcBusy);
+        int spins = 0;
         while (gAgdcBusy && spins++ < 200) IOSleep(10);
         if (gAgdcBusy) FBLOG("stop: the worker is STILL running after 2 s — leaving its thread call allocated rather than freeing it under it");
         else { thread_call_free(gAgdcCall); gAgdcCall = nullptr; }
