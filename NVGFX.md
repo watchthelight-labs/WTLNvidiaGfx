@@ -37,7 +37,7 @@ All default off. With none set, the only differences from upstream are the two b
 
 | Boot-arg | Kext | Effect |
 |---|---|---|
-| `nvrmtgp=1` | NVRM | at boot on AC, put the GSP in TGP mode (115 W on the RTX 5070 Laptop instead of the 50 W default) and follow `_PSR` afterwards |
+| `nvrmtgp=1` | NVRM | at boot on AC, put the GSP in TGP mode (115 W on the RTX 5070 Laptop instead of the 50 W default) and follow the charger afterwards (`ExternalConnected` of the battery service; a machine without one counts as on AC). It also answers the notebook and battery questions from ACPI, as `nvrmgps` and `nvrmnvpcf` do |
 | `nvrmgps=1` | NVRM | answer the GPS `_DSM` on the GPU node, so the RM's platform request handler finds GPS_2X |
 | `nvrmnvpcf=1` | NVRM | answer the NVPCF `_DSM` on `\_SB.NPCF`, as Linux does |
 | `nvrmphysctl=1` | NVRM | root-only control escape (0xE4) used by `nvgfx-smi --phys`; with it `nvgfx-smi` can send any RM control, including ones that change the GPU |

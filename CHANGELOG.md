@@ -65,6 +65,9 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
 - NMIntelFB: a README in the folder says this copy is upstream's 0.1, which hung display 14 machines, and that the fix is on `xe-2.6.2`.
 - Docs: `nvgfx-smi` is no longer called read-only (`--ctrl` and `--phys` send raw controls). `NVGFX.md` and the README
   list only the boot-args, sysctls, switches and files this revision has, and the patch name is `615-viewport-scaling.patch`.
+- Docs: the AC state for `nvrmtgp=1` comes from the battery service (`ExternalConnected`) since 2.4.1, no longer from the
+  ACPI method `_PSR`, and a machine without a battery service counts as on AC. The unused lookup of the ACPI adapter is
+  removed from NVRM, and the description of `debug.nvgfx_tgp_ac` is corrected. Not compiled.
 
 ## 2.6.2-nvgfx.1 (fork, booted 2026-10-27)
 

@@ -1562,7 +1562,7 @@ static int nv_xnu_gps_cache = -1, nv_xnu_nvpcf_cache = -1;
 static bool nv_xnu_gps_on(void)   { return nv_xnu_bootarg_flag("nvrmgps", &nv_xnu_gps_cache); }
 static bool nv_xnu_nvpcf_on(void) { return nv_xnu_bootarg_flag("nvrmnvpcf", &nv_xnu_nvpcf_cache); }
 static int nv_xnu_tgp_cache = -1;
-// nvrmtgp (nvrm_power.cpp) polls _PSR, so it opens the same ACPI power-source path.
+// nvrmtgp (nvrm_power.cpp) sets the power mode of a notebook, so it opens the same ACPI notebook and battery answers.
 static bool nv_xnu_platpower_on(void) { return nv_xnu_gps_on() || nv_xnu_nvpcf_on() || nv_xnu_bootarg_flag("nvrmtgp", &nv_xnu_tgp_cache); }
 extern "C" bool nv_xnu_platpower_enabled(void) { return nv_xnu_platpower_on(); }
 
@@ -1609,10 +1609,9 @@ static IOACPIPlatformDevice *nv_xnu_acpi_cached_get(nv_xnu_acpi_cached *c, const
     c->state = 1;
     return c->dev;
 }
-static nv_xnu_acpi_cached nv_xnu_npcf_dev, nv_xnu_bat_dev, nv_xnu_adp_dev;
+static nv_xnu_acpi_cached nv_xnu_npcf_dev, nv_xnu_bat_dev;
 static IOACPIPlatformDevice *nv_xnu_npcf(void) { return nv_xnu_acpi_cached_get(&nv_xnu_npcf_dev, "IOACPIPlane:/_SB/NPCF", "NVDA0820"); }
 static IOACPIPlatformDevice *nv_xnu_battery(void) { return nv_xnu_acpi_cached_get(&nv_xnu_bat_dev, NULL, "PNP0C0A"); }
-static IOACPIPlatformDevice *nv_xnu_adapter(void) { return nv_xnu_acpi_cached_get(&nv_xnu_adp_dev, NULL, "ACPI0003"); }
 
 // AML can sleep (EC mutexes: this firmware's _PSR and _BIX wait up to 40 s on LFCM). Linux refuses _DSM when
 // !NV_MAY_SLEEP(); do the same for the new calls.
@@ -1725,7 +1724,7 @@ extern "C" NvBool nv_xnu_power_battery_present(void)
 
 // nv_acpi_get_powersource: upstream 2.4.1 answers it in nv_xnu_stubs.cpp from what nv_xnu_power.cpp read off the
 // battery service at its own safe points. The firmware asks with its locks held, so the fork's _PSR evaluation here
-// is gone; nvrmtgp (nvrm_power.cpp) still polls _PSR, from its own thread.
+// is gone; nvrmtgp (nvrm_power.cpp) has the battery service read again every 5 s, from its own thread.
 // </wtl>
 void  NV_API_CALL nv_get_screen_info(nv_state_t *nv, NvU64 *pa, NvU32 *w, NvU32 *h, NvU32 *depth, NvU32 *pitch, NvU64 *size)
 {

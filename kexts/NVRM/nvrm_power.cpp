@@ -4,13 +4,13 @@
  * The RTX 5070 Laptop boots at its VBIOS default limit (50 W here). Windows lifts it to the laptop's 115 W through
  * NVIDIA's NVPCF driver; on Linux nvidia-powerd does. GSP lifts the enforced limit to 115 W as soon as
  * it gets INTERNAL_PMGR_PFM_REQ_HNDLR_CONFIGURE_TGP_MODE with bEnable=1. With boot-arg nvrmtgp=1 this file does that
- * once the GPU is up, only on AC (_PSR), and follows plug and unplug with a 5 s poll.
+ * once the GPU is up, only on AC (nv_xnu_power.cpp), and follows plug and unplug with a 5 s poll.
  * After a sleep the GSP should boot again with the TGP mode off (read from RM, not measured); NVRM::gpuResume calls nvgfx_power_resume() and the next
  * tick sends the control again.
  *
  *   debug.nvgfx_tgp_enable       RW  1 = auto (on while on AC), 0 = force off (live rollback)
  *   debug.nvgfx_tgp_state        RO  what GSP was last told: 0 off, 1 on, -1 nothing yet
- *   debug.nvgfx_tgp_ac           RO  last _PSR reading: 1 AC, 0 battery, -1 unknown
+ *   debug.nvgfx_tgp_ac           RO  last AC state read: 1 AC, 0 battery, -1 unknown
  *   debug.nvgfx_tgp_last_status  RO  NV_STATUS of the last control
  *   debug.nvgfx_tgp_applies      RO  controls sent
  */
@@ -36,7 +36,7 @@ static int gTgpEnable = 1, gTgpState = -1, gTgpAc = -1, gTgpLastStatus = 0, gTgp
 SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_enable, CTLFLAG_RW | CTLFLAG_LOCKED, &gTgpEnable, 0,
            "1 = TGP mode on while on AC (115 W class), 0 = force off (VBIOS default limit)");
 SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_state, CTLFLAG_RD | CTLFLAG_LOCKED, &gTgpState, 0, "TGP mode last sent: 0 off, 1 on, -1 none");
-SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_ac, CTLFLAG_RD | CTLFLAG_LOCKED, &gTgpAc, 0, "last _PSR: 1 AC, 0 battery, -1 unknown");
+SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_ac, CTLFLAG_RD | CTLFLAG_LOCKED, &gTgpAc, 0, "last AC state: 1 AC, 0 battery, -1 unknown");
 SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_last_status, CTLFLAG_RD | CTLFLAG_LOCKED, &gTgpLastStatus, 0, "NV_STATUS of the last TGP control");
 SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_applies, CTLFLAG_RD | CTLFLAG_LOCKED, &gTgpApplies, 0, "TGP mode controls sent");
 
