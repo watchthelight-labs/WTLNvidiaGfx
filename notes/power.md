@@ -55,6 +55,10 @@ struct NVRMPhysCtrlEsc {      // 4128 bytes
 };
 ```
 
+With `nvrmphysctl=1` root can read and write kernel memory: some controls carry pointers in their params, and a mode 3
+call is trusted like one from the kernel, so RM takes the numbers the caller put there as kernel addresses. Use it on a
+test machine and take the boot-arg out again.
+
 Modes 0 to 2 call `GPU_GET_PHYSICAL_RMAPI(pGpu)->Control(hInternalClient, hInternal{Subdevice,Device,Client})`:
 straight to GSP, like the RM's own internal controls. Mode 3 calls `rmapiGetInterface(RMAPI_GPU_LOCK_INTERNAL)`
 on a CPU-RM object the caller owns, so controls flagged RMCTRL_FLAGS_INTERNAL (the 0x20800Axx family) pass the

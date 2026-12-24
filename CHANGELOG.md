@@ -68,6 +68,7 @@ Not run on hardware: the kext and tool changes were compiled and tested on a hos
 - Docs: the AC state for `nvrmtgp=1` comes from the battery service (`ExternalConnected`) since 2.4.1, no longer from the
   ACPI method `_PSR`, and a machine without a battery service counts as on AC. The unused lookup of the ACPI adapter is
   removed from NVRM, and the description of `debug.nvgfx_tgp_ac` is corrected. Not compiled.
+- Docs: `nvrmphysctl=1` lets root read and write kernel memory through RM. power.md and NVGFX.md say so now.
 
 ## 2.6.2-nvgfx.1 (fork, booted 2026-10-27)
 

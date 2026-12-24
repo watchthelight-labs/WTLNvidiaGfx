@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # <wtl> fork: nvgfx | author: watchthelight </wtl>
-"""The power docs say where the AC state comes from. Reads text only, builds nothing.
+"""The power docs say where the AC state comes from and what nvrmphysctl=1 allows. Reads text only, builds nothing.
 
 Since 2.4.1 the AC state is ExternalConnected of the battery service (kexts/NVRM/nv_xnu_power.cpp). The docs, the
 comments and a sysctl description still named the ACPI method _PSR, and the lookup of the ACPI adapter was left without a
@@ -34,4 +34,6 @@ arm("NVGFX.md names _PSR only in its history", nvgfx.count("_PSR") == 1)
 arm("os-xnu2.cpp does not say that nvrmtgp polls _PSR", not re.search(r"polls _PSR", xnu2))
 arm("notes/power.md names ExternalConnected", "ExternalConnected" in power)
 arm("the unused adapter lookup is gone", "nv_xnu_adapter" not in xnu2 and "nv_xnu_adp_dev" not in xnu2)
+for name, text in (("notes/power.md", power), ("NVGFX.md", nvgfx)):
+    arm(f"{name} says that nvrmphysctl=1 amounts to kernel memory access for root", "read and write kernel memory" in text)
 sys.exit(1 if fails else 0)
