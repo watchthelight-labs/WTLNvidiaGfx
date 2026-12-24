@@ -1,4 +1,4 @@
-// nvgfx-smi: read-only GPU telemetry for NvGfx on macOS.
+// nvgfx-smi: GPU telemetry for NvGfx on macOS (the telemetry modes only read; --ctrl and --phys send raw controls).
 //
 // Talks to the NVRM kext the same way the NVK userland does (nvrm_xnu.c in
 // nvk/nvk-macos.patch): an IOUserClient connection per "fd", selector 1 is the
@@ -9,11 +9,11 @@
 // What it does: allocate a root client, a device and a subdevice, read a few
 // RM controls, allocate the RM user shared data page (class NV00DE, "RUSD")
 // with polling for clocks, perf, power and thermal, map it read-only, and read
-// it with the timestamp seqlock. Nothing is written to the GPU: only GET
+// it with the timestamp seqlock. The telemetry modes write nothing to the GPU: only GET
 // controls are issued, and the allocations are freed on exit (the RM also
-// frees them when the connection closes).
+// frees them when the connection closes). --ctrl and --phys send any control you name.
 //
-// Usage: nvgfx-smi [--once] [--json] [--watch [ms]] [--verbose]
+// Usage: nvgfx-smi [--once] [--json] [--watch [ms]] [--verbose] [--ctrl ...] [--phys ...]
 // <wtl> fork: nvgfx | author: watchthelight </wtl>
 
 #include <IOKit/IOKitLib.h>
@@ -783,7 +783,7 @@ static void usage(void)
         "  --json        one report as JSON\n"
         "  --watch [ms]  CSV, one line per interval (default 1000 ms) until Ctrl-C\n"
         "  --verbose     log transport details to stderr\n"
-        "  --ctrl CMD [WORD...] [--size N] [--binapi|--priv]\n"
+        "  --ctrl CMD [WORD...] [--size N] [--binapi|--priv|--client]\n"
         "                send one raw RM control (hex cmd, hex 32-bit param words) and dump the reply\n"
         "  --phys CMD [WORD...] [--size N] [--target sub|dev|client] [--kernel]\n"
         "                root only, kext boot-arg nvrmphysctl=1: send one control with kernel privilege, to GSP on\n"

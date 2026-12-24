@@ -26,11 +26,16 @@
 - `nv_is_chassis_notebook()`: TRUE if ACPI has the NPCF device or a PNP0C0A battery.
 - `nv_acpi_is_battery_present()`: Linux rule, `_BIX[4]` (or `_BIF[3]`) battery technology == 1. Not `_STA`
   (BAT0 reports `_STA` 0 under macOS here). Evaluated once.
-- `nv_acpi_get_powersource()`: `_PSR` on the ACPI0003 device (ADP0), `*ac_plugged = (_PSR == 1)`. RM reads it
-  once at init (osinit.c, mobile config). No AC change notifications yet.
+
+`nvrmtgp=1` alone turns these two on as well.
+
+`nv_acpi_get_powersource()` needs no boot-arg since 2.4.1. It answers from `ExternalConnected` of the battery service
+(`kexts/NVRM/nv_xnu_power.cpp`), read at start, on wake and, with `nvrmtgp=1`, every 5 s. A machine without a battery
+service counts as always on AC, so there `nvrmtgp=1` keeps the TGP mode on. That includes a laptop whose battery
+macOS does not see.
 
 The new ACPI calls are refused when interrupts are off or in the ISR. Logs: `NVRM-xnu: GPS _DSM 0x2a rev 0x200
-in N B -> st (n B, ioret x)`, `NVPCF _DSM ...`, `_PSR on ADP0 -> ...`, first 20 calls then every 256th.
+in N B -> st (n B, ioret x)`, `NVPCF _DSM ...`, first 20 calls then every 256th.
 
 ## Escape NVRM_ESC_PHYS_CTRL (0xE4)
 
@@ -49,6 +54,10 @@ struct NVRMPhysCtrlEsc {      // 4128 bytes
     u8  params[4096];         // in/out
 };
 ```
+
+With `nvrmphysctl=1` root can read and write kernel memory: some controls carry pointers in their params, and a mode 3
+call is trusted like one from the kernel, so RM takes the numbers the caller put there as kernel addresses. Use it on a
+test machine and take the boot-arg out again.
 
 Modes 0 to 2 call `GPU_GET_PHYSICAL_RMAPI(pGpu)->Control(hInternalClient, hInternal{Subdevice,Device,Client})`:
 straight to GSP, like the RM's own internal controls. Mode 3 calls `rmapiGetInterface(RMAPI_GPU_LOCK_INTERNAL)`
@@ -71,7 +80,7 @@ Caution: these controls write GPU power policy. Start with GET controls; a bad S
 ## N-73 result and the nvrmtgp manager (N-74)
 - N-73: GSP `INTERNAL_PMGR_PFM_REQ_HNDLR_CONFIGURE_TGP_MODE` (0x20800AD2, 1-byte `bEnable`) = 1 lifts the enforced limit
   from the VBIOS 50 W to 115 W. Burn 12.1 to 17.8 TFLOP/s, about 2.3 GHz, up to 116 W, 66 C, no throttle.
-- `nvrmtgp=1` (kexts/NVRM/nvrm_power.cpp): after the GPU is up, sends TGP mode on while `_PSR` says AC and off on
+- `nvrmtgp=1` (kexts/NVRM/nvrm_power.cpp): after the GPU is up, sends TGP mode on while the battery service says AC and off on
   battery, polled every 5 s, only on change, through `rm_nvgfx_phys_control` (internal client, physical API).
 - Sysctls: `debug.nvgfx_tgp_enable` (RW, 1 auto, 0 force off), `debug.nvgfx_tgp_state`, `debug.nvgfx_tgp_ac`,
   `debug.nvgfx_tgp_last_status`, `debug.nvgfx_tgp_applies`.

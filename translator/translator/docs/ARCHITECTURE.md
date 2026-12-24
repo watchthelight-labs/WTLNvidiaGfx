@@ -183,7 +183,7 @@ The reflected and non-reflected entry points return identical SPIR-V bytes for i
 
 ## Verification
 
-Match evidence to the claim. The complete developer ladder is in [VALIDATION.md](VALIDATION.md).
+Match evidence to the claim. The complete developer ladder is in [VALIDATION.md](https://github.com/steelbrain/metal2vulkan/blob/43c46ac8a24adf1a6e872b8a52c706ec9614fad0/docs/VALIDATION.md).
 
 | Check | Catches |
 |---|---|

@@ -144,18 +144,24 @@ NV_STATUS NV_API_CALL os_acquire_mutex(void *p) { NV_XNU_TRC; IOLockLock((IOLock
 NV_STATUS NV_API_CALL os_cond_acquire_mutex(void *p) { NV_XNU_TRC; return IOLockTryLock((IOLock *)p) ? NV_OK : NV_ERR_TIMEOUT_RETRY; }
 void      NV_API_CALL os_release_mutex(void *p) { NV_XNU_TRC; IOLockUnlock((IOLock *)p); }
 
-struct nv_xnu_spin { IOSimpleLock *l; IOInterruptState s; };
+// <wtl>
+// The saved interrupt state travels with the caller (acquire returns it, release is given it back), as RM's signatures
+// say. It used to be stored in the lock object after the lock was taken: a 16-byte allocation written at offset 8,
+// which a lock freed in that window turned into "element modified after free" in the 16-byte kalloc zone. Port of
+// c382d3e1 by NullMoth Systems, nvidia-macos-driver (PolyForm Noncommercial 1.0.0).
+// </wtl>
+struct nv_xnu_spin { IOSimpleLock *l; };
 NV_STATUS NV_API_CALL os_alloc_spinlock(void **pp)
 { NV_XNU_TRC;
     nv_xnu_spin *sp = (nv_xnu_spin *)kern_os_malloc(sizeof *sp);
     if (!sp) return NV_ERR_NO_MEMORY;
-    sp->l = IOSimpleLockAlloc(); sp->s = 0;
+    sp->l = IOSimpleLockAlloc();
     if (!sp->l) { kern_os_free(sp); return NV_ERR_NO_MEMORY; }
     *pp = sp; return NV_OK;
 }
 void  NV_API_CALL os_free_spinlock(void *p) { NV_XNU_TRC; nv_xnu_spin *sp = (nv_xnu_spin *)p; if (sp) { IOSimpleLockFree(sp->l); kern_os_free(sp); } }
-NvU64 NV_API_CALL os_acquire_spinlock(void *p) { NV_XNU_TRC; nv_xnu_spin *sp = (nv_xnu_spin *)p; sp->s = IOSimpleLockLockDisableInterrupt(sp->l); return 0; }
-void  NV_API_CALL os_release_spinlock(void *p, NvU64 old) { NV_XNU_TRC; nv_xnu_spin *sp = (nv_xnu_spin *)p; IOSimpleLockUnlockEnableInterrupt(sp->l, sp->s); }
+NvU64 NV_API_CALL os_acquire_spinlock(void *p) { NV_XNU_TRC; nv_xnu_spin *sp = (nv_xnu_spin *)p; return (NvU64)IOSimpleLockLockDisableInterrupt(sp->l); }
+void  NV_API_CALL os_release_spinlock(void *p, NvU64 old) { NV_XNU_TRC; nv_xnu_spin *sp = (nv_xnu_spin *)p; IOSimpleLockUnlockEnableInterrupt(sp->l, (IOInterruptState)old); }
 
 void     *NV_API_CALL os_alloc_rwlock(void) { NV_XNU_TRC; return IORWLockAlloc(); }
 void      NV_API_CALL os_free_rwlock(void *p) { NV_XNU_TRC; if (p) IORWLockFree((IORWLock *)p); }

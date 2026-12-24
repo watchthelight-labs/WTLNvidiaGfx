@@ -153,6 +153,8 @@ static void log_status(const char *name, NvU32 cmd, NvU32 st)
     if (gLogN < MAX_LOG) { gLog[gLogN].name = name; gLog[gLogN].cmd = cmd; gLog[gLogN].status = st; gLogN++; }
 }
 
+static void rm_close(Rm *rm);
+
 static int rm_open(Rm *rm)
 {
     memset(rm, 0, sizeof *rm);
@@ -163,19 +165,25 @@ static int rm_open(Rm *rm)
     kern_return_t kr = esc(&rm->ctl, NV_ESC_CARD_INFO, &rm->card, sizeof rm->card);
     if (kr != KERN_SUCCESS || !rm->card.valid) {
         fprintf(stderr, "nvgfx-boost: NV_ESC_CARD_INFO -> kr 0x%08x valid %d (driver not up?)\n", kr, rm->card.valid);
+        rm_close(rm);
         return -1;
     }
 
     NvU32 st = rm_alloc(rm, 0, &rm->hClient, NV01_ROOT_CLIENT, NULL, 0);
     log_status("alloc NV01_ROOT_CLIENT", NV01_ROOT_CLIENT, st);
-    if (st != NV_OK) { fprintf(stderr, "nvgfx-boost: alloc root client -> RM 0x%08x\n", st); return -1; }
+    if (st != NV_OK) {
+        fprintf(stderr, "nvgfx-boost: alloc root client -> RM 0x%08x\n", st);
+        rm->hClient = 0;   // nothing was allocated, so rm_close must not free a handle
+        rm_close(rm);
+        return -1;
+    }
 
     NV0000_CTRL_GPU_GET_ID_INFO_V2_PARAMS id;
     memset(&id, 0, sizeof id);
     id.gpuId = rm->card.gpu_id;
     st = rm_ctrl(rm, rm->hClient, NV0000_CTRL_CMD_GPU_GET_ID_INFO_V2, &id, sizeof id);
     log_status("NV0000_CTRL_CMD_GPU_GET_ID_INFO_V2", NV0000_CTRL_CMD_GPU_GET_ID_INFO_V2, st);
-    if (st != NV_OK) { fprintf(stderr, "nvgfx-boost: GPU_GET_ID_INFO_V2 -> RM 0x%08x\n", st); return -1; }
+    if (st != NV_OK) { fprintf(stderr, "nvgfx-boost: GPU_GET_ID_INFO_V2 -> RM 0x%08x\n", st); rm_close(rm); return -1; }
 
     NV0080_ALLOC_PARAMETERS a80;
     memset(&a80, 0, sizeof a80);
@@ -184,7 +192,7 @@ static int rm_open(Rm *rm)
     rm->hDevice = 0xcaf00001;
     st = rm_alloc(rm, rm->hClient, &rm->hDevice, NV01_DEVICE_0, &a80, sizeof a80);
     log_status("alloc NV01_DEVICE_0", NV01_DEVICE_0, st);
-    if (st != NV_OK) { fprintf(stderr, "nvgfx-boost: alloc device -> RM 0x%08x\n", st); return -1; }
+    if (st != NV_OK) { fprintf(stderr, "nvgfx-boost: alloc device -> RM 0x%08x\n", st); rm_close(rm); return -1; }
 
     NV2080_ALLOC_PARAMETERS a20;
     memset(&a20, 0, sizeof a20);
@@ -192,7 +200,7 @@ static int rm_open(Rm *rm)
     rm->hSubdev = 0xcaf00002;
     st = rm_alloc(rm, rm->hDevice, &rm->hSubdev, NV20_SUBDEVICE_0, &a20, sizeof a20);
     log_status("alloc NV20_SUBDEVICE_0", NV20_SUBDEVICE_0, st);
-    if (st != NV_OK) { fprintf(stderr, "nvgfx-boost: alloc subdevice -> RM 0x%08x\n", st); return -1; }
+    if (st != NV_OK) { fprintf(stderr, "nvgfx-boost: alloc subdevice -> RM 0x%08x\n", st); rm_close(rm); return -1; }
     return 0;
 }
 

@@ -4,11 +4,13 @@
  * The RTX 5070 Laptop boots at its VBIOS default limit (50 W here). Windows lifts it to the laptop's 115 W through
  * NVIDIA's NVPCF driver; on Linux nvidia-powerd does. GSP lifts the enforced limit to 115 W as soon as
  * it gets INTERNAL_PMGR_PFM_REQ_HNDLR_CONFIGURE_TGP_MODE with bEnable=1. With boot-arg nvrmtgp=1 this file does that
- * once the GPU is up, only on AC (_PSR), and follows plug and unplug with a 5 s poll.
+ * once the GPU is up, only on AC (nv_xnu_power.cpp), and follows plug and unplug with a 5 s poll.
+ * After a sleep the GSP should boot again with the TGP mode off (read from RM, not measured); NVRM::gpuResume calls nvgfx_power_resume() and the next
+ * tick sends the control again.
  *
  *   debug.nvgfx_tgp_enable       RW  1 = auto (on while on AC), 0 = force off (live rollback)
  *   debug.nvgfx_tgp_state        RO  what GSP was last told: 0 off, 1 on, -1 nothing yet
- *   debug.nvgfx_tgp_ac           RO  last _PSR reading: 1 AC, 0 battery, -1 unknown
+ *   debug.nvgfx_tgp_ac           RO  last AC state read: 1 AC, 0 battery, -1 unknown
  *   debug.nvgfx_tgp_last_status  RO  NV_STATUS of the last control
  *   debug.nvgfx_tgp_applies      RO  controls sent
  */
@@ -34,7 +36,7 @@ static int gTgpEnable = 1, gTgpState = -1, gTgpAc = -1, gTgpLastStatus = 0, gTgp
 SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_enable, CTLFLAG_RW | CTLFLAG_LOCKED, &gTgpEnable, 0,
            "1 = TGP mode on while on AC (115 W class), 0 = force off (VBIOS default limit)");
 SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_state, CTLFLAG_RD | CTLFLAG_LOCKED, &gTgpState, 0, "TGP mode last sent: 0 off, 1 on, -1 none");
-SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_ac, CTLFLAG_RD | CTLFLAG_LOCKED, &gTgpAc, 0, "last _PSR: 1 AC, 0 battery, -1 unknown");
+SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_ac, CTLFLAG_RD | CTLFLAG_LOCKED, &gTgpAc, 0, "last AC state: 1 AC, 0 battery, -1 unknown");
 SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_last_status, CTLFLAG_RD | CTLFLAG_LOCKED, &gTgpLastStatus, 0, "NV_STATUS of the last TGP control");
 SYSCTL_INT(_debug, OID_AUTO, nvgfx_tgp_applies, CTLFLAG_RD | CTLFLAG_LOCKED, &gTgpApplies, 0, "TGP mode controls sent");
 
@@ -42,6 +44,7 @@ static thread_call_t gTgpCall;
 static nv_state_t *gTgpNv;
 static volatile SInt32 gTgpStopping, gTgpRunning;
 static int gTgpFails;
+static bool gTgpSysctlsUp;
 
 static void nvgfx_tgp_arm(uint32_t ms)
 {
@@ -96,9 +99,8 @@ extern "C" void nvgfx_power_start(nv_state_t *nv)
     int v = 0;
     if (!PE_parse_boot_argn("nvrmtgp", &v, sizeof(v)) || !v) return;
     if (gTgpCall || !nv) return;
-    static bool sysctlsUp;
-    if (!sysctlsUp) {
-        sysctlsUp = true;
+    if (!gTgpSysctlsUp) {
+        gTgpSysctlsUp = true;
         sysctl_register_oid(&sysctl__debug_nvgfx_tgp_enable); sysctl_register_oid(&sysctl__debug_nvgfx_tgp_state);
         sysctl_register_oid(&sysctl__debug_nvgfx_tgp_ac); sysctl_register_oid(&sysctl__debug_nvgfx_tgp_last_status);
         sysctl_register_oid(&sysctl__debug_nvgfx_tgp_applies);
@@ -111,16 +113,35 @@ extern "C" void nvgfx_power_start(nv_state_t *nv)
     nvgfx_tgp_arm(NVGFX_TGP_FIRST_MS);
 }
 
+// As read from RM source (not measured), GSP-RM is unloaded by the sleep and boots again with the TGP mode at its default,
+// while gTgpState still says what was sent before. Forget it so the next tick sends the control again, and poll again
+// if the manager had given up.
+extern "C" void nvgfx_power_resume(void)
+{
+    if (!gTgpCall || gTgpStopping) return;
+    gTgpState = -1;
+    gTgpFails = 0;
+    nvgfx_tgp_arm(NVGFX_TGP_FIRST_MS);
+}
+
 extern "C" void nvgfx_power_stop(void)
 {
-    if (!gTgpCall) return;
-    OSCompareAndSwap(0, 1, &gTgpStopping);
-    // thread_call_cancel_wait is not exported to kexts: cancel, then wait for a running tick (it never re-arms once
-    // gTgpStopping is set), then free (thread_call_free fails while the call is still pending).
-    thread_call_cancel(gTgpCall);
-    for (int i = 0; i < 1000 && gTgpRunning; i++) IOSleep(10);
-    thread_call_cancel(gTgpCall);
-    for (int i = 0; i < 100 && !thread_call_free(gTgpCall); i++) { IOSleep(10); thread_call_cancel(gTgpCall); }
-    gTgpCall = NULL;
-    gTgpNv = NULL;
+    if (gTgpCall) {
+        OSCompareAndSwap(0, 1, &gTgpStopping);
+        // thread_call_cancel_wait is not exported to kexts: cancel, then wait for a running tick (it never re-arms once
+        // gTgpStopping is set), then free (thread_call_free fails while the call is still pending).
+        thread_call_cancel(gTgpCall);
+        for (int i = 0; i < 1000 && gTgpRunning; i++) IOSleep(10);
+        thread_call_cancel(gTgpCall);
+        for (int i = 0; i < 100 && !thread_call_free(gTgpCall); i++) { IOSleep(10); thread_call_cancel(gTgpCall); }
+        gTgpCall = NULL;
+        gTgpNv = NULL;
+    }
+    // the OIDs point into this kext, so they must not outlive it
+    if (gTgpSysctlsUp) {
+        gTgpSysctlsUp = false;
+        sysctl_unregister_oid(&sysctl__debug_nvgfx_tgp_enable); sysctl_unregister_oid(&sysctl__debug_nvgfx_tgp_state);
+        sysctl_unregister_oid(&sysctl__debug_nvgfx_tgp_ac); sysctl_unregister_oid(&sysctl__debug_nvgfx_tgp_last_status);
+        sysctl_unregister_oid(&sysctl__debug_nvgfx_tgp_applies);
+    }
 }

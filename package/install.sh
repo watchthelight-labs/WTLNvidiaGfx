@@ -383,10 +383,18 @@ done
 MYCONF_START='# --- my settings, kept on update ---'; MYCONF_END='# --- end my settings ---'
 [ ! -f "$GB/nvmtl/nvrm610.conf" ] || sed -n "/^$MYCONF_START\$/,/^$MYCONF_END\$/p" "$GB/nvmtl/nvrm610.conf" \
   | grep -E "^($MYCONF_START|$MYCONF_END|(NVMTL|NVK|NVRM)_[A-Z0-9_]+=[A-Za-z0-9._-]{0,64})\$" > "$T/my-conf" || : > "$T/my-conf"
+# nvgfx-boost (tools/nvgfx-boost) writes a bare BOOST=0 line so that its daemon is the only boost holder. It sits outside
+# the block above and has no driver prefix, so it is carried over on its own; without it every Metal client boosts again.
+KEEPBOOST=0
+[ ! -f "$GB/nvmtl/nvrm610.conf" ] || ! grep -qx 'BOOST=0' "$GB/nvmtl/nvrm610.conf" || KEEPBOOST=1
 for b in NVMTLDriver.bundle NVIDIAShared.bundle nvmtl; do rm -rf "$GB/$b" && ditto "$HERE/Library/GPUBundles/$b" "$GB/$b" || die "copy $b (restore from $BK)"; done
 if [ -s "$T/my-conf" ] && [ -f "$GB/nvmtl/nvrm610.conf" ]; then
   cat "$T/my-conf" >> "$GB/nvmtl/nvrm610.conf" || die "keep your settings in nvrm610.conf (restore from $BK)"
   ok "kept your settings in nvrm610.conf ($(grep -cvE '^#' "$T/my-conf") line(s))"
+fi
+if [ "$KEEPBOOST" = 1 ] && [ -f "$GB/nvmtl/nvrm610.conf" ]; then
+  printf 'BOOST=0\n' >> "$GB/nvmtl/nvrm610.conf" || die "keep BOOST=0 in nvrm610.conf (restore from $BK)"
+  ok "kept BOOST=0 (nvgfx-boost) in nvrm610.conf"
 fi
 # nvmtl was just replaced wholesale: when the separate AMD/Intel driver is installed, its Vulkan drivers (which its
 # own installer put in /Library/NullMoth/gpu-userland) go back in beside NVK

@@ -18,13 +18,18 @@ static void nvtrace_emit(const char *fmt, ...) __attribute__((format(printf, 1, 
 // Guard the call site: converting NSString arguments on every draw is expensive
 // even when the trace writer immediately returns without emitting anything.
 #define nvtrace(...) do { if (nvmtl_trace_on()) nvtrace_emit(__VA_ARGS__); } while (0)
+#include <os/lock.h>
+// <wtl> A private lock, not @synchronized on the object: the object is the app's (a command buffer, an encoder), and an app
+// that holds @synchronized on it while it waits for the scheduled handler deadlocks against the Metal HUD, which asks for
+// the ID from that handler.
 static unsigned long long nvmtl_global_trace_id(id o) {
-    static char key; static unsigned long long next = 1;
-    @synchronized (o) {
-        NSNumber *n = objc_getAssociatedObject(o, &key);
-        if (!n) { n = @(__atomic_fetch_add(&next, 1, __ATOMIC_RELAXED)); objc_setAssociatedObject(o, &key, n, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
-        return n.unsignedLongLongValue;
-    }
+    static char key; static unsigned long long next = 1; static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    os_unfair_lock_lock(&lock);
+    NSNumber *n = objc_getAssociatedObject(o, &key);
+    if (!n) { n = @(__atomic_fetch_add(&next, 1, __ATOMIC_RELAXED)); objc_setAssociatedObject(o, &key, n, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    const unsigned long long tid = n.unsignedLongLongValue;
+    os_unfair_lock_unlock(&lock);
+    return tid;
 }
 @protocol NVMTLFunctionConstantInit
 - (instancetype)initWithName:(NSString *)name type:(NSUInteger)type index:(NSUInteger)index required:(BOOL)required;
@@ -85,6 +90,8 @@ __attribute__((constructor)) static void nvmtl_conf_knobs(void)
     { extern char **environ; char *names[256]; unsigned n = 0;
       for (char **e = environ; e && *e && n < 256; e++)
           if (!strncmp(*e, "NVMTL_", 6) || !strncmp(*e, "NVK_", 4) || !strncmp(*e, "NAK_", 4) || !strncmp(*e, "NVRM_", 5)) {
+              // <wtl> Keep the switch that restores inline presents.
+              if (!strncmp(*e, "NVMTL_PRESENT_INLINE=", 21)) continue;
               const char *eq = strchr(*e, '='); if (!eq) continue;
               names[n] = strndup(*e, (size_t)(eq - *e)); if (names[n]) n++; }
       for (unsigned i = 0; i < n; i++) { unsetenv(names[i]); free(names[i]); } }

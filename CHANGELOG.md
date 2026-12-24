@@ -1,5 +1,75 @@
 # Changelog
 
+## Unreleased
+
+Not run on hardware: the kext and tool changes were compiled and tested on a host with stubs only.
+
+- NVRM: the RM spinlock keeps its saved interrupt state in the caller, as RM's signatures say, and no longer in the lock
+  object. A lock freed while another thread was taking it was written to after the free (16-byte kalloc zone, "element
+  modified after free"). Port of c382d3e1 by NullMoth Systems. Not run on hardware.
+- NVRM: mapping races closed. A bind could free the ranges a map was reading, two binds could free them twice, and a
+  client named by fd could be freed while RM wrote its mapping context. The context has its own lock, a map checks and
+  maps from a private copy, and a client found by fd is held until `nv_put_file_private`. Partial port of f8689e65 by
+  NullMoth Systems (the rest of that commit is not taken). Not run on hardware.
+- Boot guard: every change of the start counter is written to NVRAM at once, with the ForceSyncNow key and a string
+  value (macOS refuses a boolean value, and the plain SyncNow key writes only once per 15 minutes). A start that
+  panics never reached the shutdown sync, so its count was lost and the guard never tripped. From now on two panicking
+  starts in a row should turn the driver off for the next boot (the firmware framebuffer), which also changes how test
+  boots behave. To get the driver back after that, delete the counter (`nvram -d nullmoth-nv-starts`, as root) and
+  restart; the change shows from the next boot, not in the boot that is running (the next entry says why). Hand port
+  of d00fccca by NullMoth Systems (the key and the value type differ from theirs). Not run on hardware.
+- Boot guard: one answer per boot for every kext. NVRM raises the start counter when it starts, and the framebuffer
+  (and the accelerator) read it again, so on "start 2" NVRM brought the card up while the others refused: no
+  framebuffer, no accelerator, and the boot counted as a failed start. The first reader of the boot now stores its
+  answer in the registry root and the others use it. The answer is kept until the next boot: deleting the counter with
+  `nvram -d nullmoth-nv-starts` or reloading a kext in the same boot does not change it, and the change shows only on
+  the next boot. Port of d06c1bef by NullMoth Systems. Not run on hardware.
+- NVRM: RM classifies GSP timeouts (`RmGspTimeoutClassification=1`, RM's default is off). A GSP whose heartbeat is dead
+  fails the GPU at the first RPC timeout instead of the third (6 s each), and the periodic health check treats a dead
+  heartbeat as fatal. A slow GSP with a live heartbeat keeps RM's count. This is on for every user after the upgrade,
+  with no boot-arg needed. Risk: the heartbeat age is computed from the GPU timer, and nothing has shown on hardware
+  that this port reads it right. If it reads wrong, a healthy GSP can be called dead and the GPU is failed at the
+  first RPC timeout (6 s) instead of the third. To turn it off, add the boot-arg `nvregdwords=RmGspTimeoutClassification=0`
+  (several options are separated with `;`). Port of c7865c0e by NullMoth Systems. Not run on hardware.
+- NVRM: a register-space mapping asked for by a caller that is not root or WindowServer is counted and logged
+  (`PHYSMAP BAR-MAP-UNPRIV`, with uid and pid; the count has every one, only the first eight leave a line). Nothing is
+  refused by default. Refusing is opt-in with `nvrmbarmap=1`, because NVK in an ordinary process maps the usermode
+  doorbell page of bar0. Port of f9e3dd03 by NullMoth Systems, observe-only. Not run on hardware.
+- NVRMFB: `getVRAMRange` gives the whole BAR only to root and WindowServer; any other process of the console user gets
+  the scanout aperture. Port of 8e5351e1 by NullMoth Systems. Not run on hardware.
+- NVRMFB: a failed boot mode set no longer fails `enableController`; IOFramebuffer marks a framebuffer whose open
+  failed as dead, so WindowServer could not use it. WindowServer's own `setDisplayMode` tries again. Not seen in our
+  logs; not run on hardware.
+- Display sleep: a flip the framebuffer cannot take because the head sleeps or the GPU is in standby is dropped
+  without a strike against the asynchronous swap (three strikes switch it off for the boot). Port of 8f95f902 by
+  NullMoth Systems. Only matters when NVIDIA drives the panel; the hang it was written for is not proven cured. Not
+  run on hardware.
+- Plugin: the Metal HUD's trace ID for an app's object is taken under a private lock, not `@synchronized` on the app's
+  own object (an app holding that lock while it waits for the scheduled handler hung at start). Port of be6875d9 by
+  mickys, NullMoth Systems. Not built or run here; needs a Mac.
+- Plugin: drawables are presented in order on a serial queue (`nvmtl.present`) instead of inline on the execution
+  queue, which deadlocked with the Metal HUD creating a texture inside `nextDrawable`. `NVMTL_PRESENT_INLINE=1`
+  restores the inline presents, in release builds too. Port of 3e8efa30 by mickys, NullMoth Systems. Not built or run
+  here; needs a Mac.
+- nvgfx-boost: `rm_open` closes its IOKit connection and descriptor on every failure path. The daemon retries every
+  two seconds while the driver is not ready, and each failed try used to leak both until launchd's descriptor limit
+  stopped it for good.
+- Driver update: `BOOST=0` written by nvgfx-boost survives the update. The boost installer says so when
+  `nvrm610.conf` does not exist yet instead of skipping the line silently.
+- Driver uninstall: stops and removes the nvgfx-boost LaunchDaemon, which has KeepAlive and kept asking a removed
+  driver for a connection.
+- NVRM: the TGP mode manager (`nvrmtgp=1`) sends the control again after a sleep. As read from RM source (not measured),
+  the GSP boots again on resume with the mode off and the manager did not know, so the GPU would stay at the 50 W VBIOS
+  limit while `debug.nvgfx_tgp_state` read 1. Its `debug.nvgfx_tgp_*` sysctls are unregistered
+  when it stops. Not run on hardware.
+- NMIntelFB: a README in the folder says this copy is upstream's 0.1, which hung display 14 machines, and that the fix is on `xe-2.6.2`.
+- Docs: `nvgfx-smi` is no longer called read-only (`--ctrl` and `--phys` send raw controls). `NVGFX.md` and the README
+  list only the boot-args, sysctls, switches and files this revision has, and the patch name is `615-viewport-scaling.patch`.
+- Docs: the AC state for `nvrmtgp=1` comes from the battery service (`ExternalConnected`) since 2.4.1, no longer from the
+  ACPI method `_PSR`, and a machine without a battery service counts as on AC. The unused lookup of the ACPI adapter is
+  removed from NVRM, and the description of `debug.nvgfx_tgp_ac` is corrected. Not compiled.
+- Docs: `nvrmphysctl=1` lets root read and write kernel memory through RM. power.md and NVGFX.md say so now.
+
 ## 2.6.2-nvgfx.1 (fork, booted 2026-10-27)
 
 Booted on the Legion 5 15IAX10 (RTX 5070 Laptop, macOS 26.7.1 25G241, BIOS Discrete) on 2026-10-27 (N-294): Metal 3,

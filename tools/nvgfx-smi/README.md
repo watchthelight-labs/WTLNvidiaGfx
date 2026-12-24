@@ -1,9 +1,10 @@
 # nvgfx-smi
 <!-- <wtl> fork: nvgfx | author: watchthelight </wtl> -->
 
-Read-only GPU telemetry for NvGfx on macOS: power limit, power draw, clocks,
+GPU telemetry for NvGfx on macOS: power limit, power draw, clocks,
 pstate, temperature and throttle reasons. It talks to the NVRM kext the same
-way the NVK userland does and needs no root.
+way the NVK userland does. The telemetry modes only read and need no root.
+Two more options send raw controls and can change the GPU (see below).
 
 ## Build and run
 
@@ -13,6 +14,16 @@ way the NVK userland does and needs no root.
 ./nvgfx-smi --json              # one report as JSON
 ./nvgfx-smi --watch 200         # CSV, one line every 200 ms until Ctrl-C (default 1000 ms)
 ./nvgfx-smi --verbose           # also log transport details and thermal sensors to stderr
+```
+
+Raw controls (these can change the GPU, so use them only when you know the control):
+
+```
+./nvgfx-smi --ctrl CMD [WORD...] [--size N] [--binapi|--priv|--client]
+                                # one RM control, sent to the subdevice (--client: the root client; --binapi / --priv: through an NV2081 / NV2082
+                                # BINAPI object); CMD and the 32-bit WORDs are hex
+./nvgfx-smi --phys CMD [WORD...] [--size N] [--target sub|dev|client] [--kernel]
+                                # the same with kernel privilege; needs root and the boot-arg nvrmphysctl=1
 ```
 
 CSV columns: `time,pstate,gpc_mhz,mem_mhz,power_mw_inst,power_mw_avg,limit_req_mw,limit_enf_mw,tgp_mw,temp_c,throttle_mask,throttle`.
@@ -26,7 +37,7 @@ A load to watch it against: `../nvgfx-burn/nvgfx-burn 60`.
 4. Map it the way NVK maps system memory: open a second ctl client, send `NV_ESC_RM_MAP_MEMORY` (read-only flag) on the first one naming the second's fd, then `IOConnectMapMemory64(type 0, kIOMapReadOnly)` on the second. The kext's `clientMemoryForType` hands out the RUSD pages.
 5. Each sample reads the RUSD sections with the timestamp seqlock and also issues the plain controls below.
 
-Only GET controls are sent. Everything is freed on exit (freeing the root client frees the tree).
+The telemetry modes send only GET controls. `--ctrl` and `--phys` send whatever control you name, including SETs. Everything is freed on exit (freeing the root client frees the tree).
 
 ## What works (2026-10-16, NvGfx on 15.8.1, RTX 5070 Laptop 10de:2d18)
 

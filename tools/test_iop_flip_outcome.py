@@ -46,7 +46,7 @@ fb = (root / 'kexts/NVRMFB/fb/nvrm-fb.cpp').read_text()
 assert fb.count('publishFlipWait();') >= 2 and 'setProperty("NVRMFlipWaitUs"' in fb, 'the framebuffer does not publish its period'
 
 control = r'''
-enum { kNvFlipShown = 0, kNvFlipKept = 1, kNvFlipRefused = 2 };
+enum { kNvFlipShown = 0, kNvFlipKept = 1, kNvFlipRefused = 2, kNvFlipAsleep = 3 };
 static int nvAccelFlipOutcome(IOReturn rr) { return rr == kIOReturnSuccess ? kNvFlipShown : kNvFlipRefused; }
 '''
 
@@ -60,7 +60,8 @@ int main() {
     assert(nvAccelFlipOutcome(kIOReturnSuccess) == kNvFlipShown && "a flip NVKMS took is on the panel");
     assert(nvAccelFlipOutcome(kIOReturnBusy) == kNvFlipKept && "busy keeps the frame: the previous flip is still landing");
     assert(nvAccelFlipOutcome(kIOReturnIOError) == kNvFlipRefused && "an I/O error is a refusal (copy)");
-    assert(nvAccelFlipOutcome(kIOReturnNotReady) == kNvFlipRefused && "a faulted head is a refusal (copy)");
+    assert(nvAccelFlipOutcome(kIOReturnNotReady) == kNvFlipAsleep && "a sleeping head has nowhere to show the frame: dropped, no strike");
+    assert(nvAccelFlipOutcome(0xe00002bd) == kNvFlipRefused && "any other error is still a refusal (copy)");
     printf("OK\n");
     return 0;
 }
