@@ -70,6 +70,8 @@ All of these are off by default or harmless, and none is set on the Legion.
 
 Installer change: 2.9 no longer ships the GSP firmware; its installer reads it from NVIDIA's driver package (550 MB download) unless the package carries `Users/Shared/nvfw` or `/Library/NullMoth/nvfw` already holds the 620.70.06 files. `package.sh` with `NVGFX_FW_FROM=<older pkgroot>` carries them.
 
+Restarts: upstream's `install.sh` sets up a fallback job and a boot guard that each end in `shutdown -r now`. `package.sh` takes both restarts out, because on the author's machine [WTLGpuGuard](https://github.com/watchthelight-labs/WTLGpuGuard) decides about restarts. The two jobs still do their work and write "restart left to the gpu-guard" to their log. Without that guard nobody restarts for you: the machine stays on the failing driver until you restart it. Build the package with `NVGFX_KEEP_UPSTREAM_RESTART=1` to keep upstream's restarts.
+
 ## Sysctls
 
 - `debug.nvrm_tgp_{enable,state,ac,last_status,applies}` (upstream): TGP mode state; `debug.nvrm_tgp_enable=0` holds the VBIOS limit.
